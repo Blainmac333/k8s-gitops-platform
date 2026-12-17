@@ -63,7 +63,7 @@ All sensitive credentials are stored securely in **GitHub Actions Secrets**.
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API token with DNS edit permissions |
 | `CLOUDFLARE_ZONE_ID` | Cloudflare Zone ID for blainweb.com |
 | `GHCR_READ_TOKEN` | Read-only GHCR token used as the k3s image pull secret for private container images |
-| `GH_PAT` | GitHub Personal Access Token used by the GitOps commit-back step to push updated image tags to `master` |
+| `GH_PAT` | GitHub Personal Access Token (Contents + Pull requests: read/write) used by the GitOps commit-back step to push updated image tags to `master`. Also stored as a **Dependabot secret** so the auto-merge workflow merges as you, which is what triggers `deploy.yml` |
 | `GRAFANA_ADMIN_PASSWORD` | Admin password for the local Grafana instance |
 | `DISCORD_WEBHOOK_URL` | Discord webhook URL for Grafana alert notifications |
 | `PI_SSH_KEY` | Private SSH key for GitHub Actions → Raspberry Pi connections |
