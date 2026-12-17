@@ -1,0 +1,90 @@
+name: External checks (site + Pi runner)
+
+# Runs on GitHub's machines, not the Pi, so it still works when the Pi is down.
+# Each check reports to Healthchecks.io as success or /fail. Healthchecks.io
+# only notifies Discord when a check changes state (up -> down, down -> up),
+# so a long outage gives one alert and one "recovered" message, not one every
+# run. If GitHub stops running this schedule, the checks go quiet and
+# Healthchecks.io alerts about that too.
+#
+# Checks (slugs in the Healthchecks.io project):
+#   qr-site    https://qr.blainweb.com answers with HTTP 2xx/3xx
+#   pi-runner  the self-hosted Pi runner shows as online in GitHub
+on:
+  schedule:
+    # Off the hour: GitHub delays many schedules at :00.
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: external-checks
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HC_PING_KEY: ${{ secrets.HEALTHCHECKS_PING_KEY }}
+      SITE_URL: https://qr.blainweb.com
+    steps:
+      - name: Require Healthchecks.io ping key
+        run: |
+          if [ -z "${HC_PING_KEY:-}" ]; then
+            echo "::error::HEALTHCHECKS_PING_KEY secret not set"
+            exit 1
+          fi
+
+      - name: Check site is up
+        shell: bash
+        run: |
+          set -uo pipefail
+          # Retry so one slow response or network blip isn't an alert.
+          code=000
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' -L --max-time 15 "$SITE_URL" || true)
+            [[ "$code" =~ ^[23] ]] && break
+            sleep 20
+          done
+          if [[ "$code" =~ ^[23] ]]; then
+            echo "✅ $SITE_URL returned $code"
+            curl -fsS --max-time 10 --retry 3 -o /dev/null "https://hc-ping.com/$HC_PING_KEY/qr-site"
+          else
+            msg="$SITE_URL returned HTTP $code after 3 tries"
+            echo "::warning::$msg"
+            curl -fsS --max-time 10 --retry 3 -o /dev/null --data-raw "$msg" "https://hc-ping.com/$HC_PING_KEY/qr-site/fail"
+          fi
+
+      # The runners API needs a token with "Administration: read" on this repo.
+      # GITHUB_TOKEN can't have that, so this uses GH_PAT.
+      - name: Check Pi runner is online
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+        run: |
+          set -uo pipefail
+          if ! runners=$(gh api "repos/${{ github.repository }}/actions/runners" 2>&1); then
+            msg="Could not read runner status from GitHub (does GH_PAT have Administration: read?): $runners"
+            echo "::error::$msg"
+            curl -fsS --max-time 10 --retry 3 -o /dev/null --data-raw "$msg" "https://hc-ping.com/$HC_PING_KEY/pi-runner/fail"
+            exit 1
+          fi
+
+          echo "$runners" | jq -r '.runners[] | "\(.name)\t\(.status)\tbusy=\(.busy)\t\([.labels[].name] | join(","))"'
+          total=$(echo "$runners" | jq '.total_count')
+          offline=$(echo "$runners" | jq -r '[.runners[] | select(.status != "online") | .name] | join(", ")')
+
+          if [ "$total" -eq 0 ]; then
+            msg="No self-hosted runners are registered"
+          elif [ -n "$offline" ]; then
+            msg="Self-hosted runner offline: $offline"
+          else
+            echo "✅ All $total self-hosted runner(s) online"
+            curl -fsS --max-time 10 --retry 3 -o /dev/null "https://hc-ping.com/$HC_PING_KEY/pi-runner"
+            exit 0
+          fi
+          echo "::warning::$msg"
+          curl -fsS --max-time 10 --retry 3 -o /dev/null --data-raw "$msg" "https://hc-ping.com/$HC_PING_KEY/pi-runner/fail"

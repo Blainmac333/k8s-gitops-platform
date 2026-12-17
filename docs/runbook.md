@@ -178,3 +178,51 @@ kubectl get pods -A | grep kube-state-metrics
 - Restart if needed: `docker restart prometheus`, then wait for `curl -s http://localhost:9090/-/ready` to succeed
 - If kube-state-metrics is down: `kubectl rollout restart deployment/kube-state-metrics -n kube-system`
 - After restoring, verify alert rules are evaluating again in Grafana → Alerting → Alert rules
+
+---
+
+## Outside alerts (Healthchecks.io)
+
+These alerts come from [Healthchecks.io](https://healthchecks.io), not Grafana, so they still work when the Pi is down. Healthchecks.io doesn't probe websites itself; it waits for "pings". If an expected ping doesn't arrive in time, or a `/fail` ping arrives, it alerts Discord. It sends one alert when a check goes down and one when it comes back.
+
+### One-time setup
+
+1. Sign up at https://healthchecks.io (free "Hobbyist" plan, 20 checks).
+2. **Integrations → Discord → Add Integration**, and pick the Discord channel you use for Grafana alerts.
+3. **Settings → API Access / Ping key → Create ping key.** Copy it.
+4. On GitHub: repo **Settings → Secrets and variables → Actions → New repository secret**, name `HEALTHCHECKS_PING_KEY`, value = the ping key.
+5. Create three checks (**Add Check**), and for each set the slug under **Name and tags**, and the schedule under **Change Period/Grace**:
+
+   | Slug | Period | Grace |
+   |---|---|---|
+   | `pi-heartbeat` | 5 minutes | 10 minutes |
+   | `qr-site` | 15 minutes | 45 minutes |
+   | `pi-runner` | 15 minutes | 45 minutes |
+
+   The grace for the GitHub checks is long because GitHub often starts scheduled workflows late.
+6. Give `GH_PAT` read access to runner status: GitHub **Settings → Developer settings → Fine-grained tokens → gitops-pat → Edit → Repository permissions → Administration: Read-only → Update**. The token value stays the same, so no secret needs changing.
+7. Run **Actions → Monitoring → Run workflow** (installs the heartbeat on the Pi) and **Actions → External checks → Run workflow**. All three checks should turn green.
+
+### `pi-heartbeat` is down
+
+The Pi stopped pinging. It has crashed, lost power, lost its network, or the timer stopped.
+
+- Can you SSH in? If not, power-cycle the Pi, then look at the logs from before the crash: `journalctl -b -1 -p warning --no-pager | tail -100`
+- If the Pi is up but not pinging: `systemctl status hc-heartbeat.timer hc-heartbeat.service` and `journalctl -u hc-heartbeat.service -n 20`
+- Test by hand: `sudo systemctl start hc-heartbeat.service`
+
+### `qr-site` is down
+
+GitHub could not load https://qr.blainweb.com. The alert text says the HTTP code it got (`000` means no answer at all).
+
+- If `pi-heartbeat` is also down, fix the Pi first.
+- `530`/`1033` from Cloudflare: the tunnel is down. On the Pi, `systemctl status cloudflared` or `docker ps | grep cloudflared`.
+- `502`/`504`: Caddy or Traefik can't reach the app. `docker ps --filter name=qr-proxy`, `kubectl -n qr get pods`, and check the qr-app in Argo CD.
+
+### `pi-runner` is down
+
+GitHub shows the self-hosted runner as offline, so deploys and Pi workflows will queue and never start.
+
+- If `pi-heartbeat` is also down, fix the Pi first.
+- On the Pi: `sudo systemctl status 'actions.runner.*'` and restart it with `sudo systemctl restart 'actions.runner.*'`.
+- If the alert text says "Could not read runner status", `GH_PAT` is missing **Administration: read** or has expired (setup step 6).

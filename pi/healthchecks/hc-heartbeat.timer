@@ -1,0 +1,12 @@
+# Runs hc-heartbeat.service 1 minute after boot, then every 5 minutes.
+[Unit]
+Description=Ping Healthchecks.io every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+# Don't fire twice after a long suspend/clock jump.
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

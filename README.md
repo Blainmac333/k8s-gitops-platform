@@ -63,7 +63,8 @@ All sensitive credentials are stored securely in **GitHub Actions Secrets**.
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API token with DNS edit permissions |
 | `CLOUDFLARE_ZONE_ID` | Cloudflare Zone ID for blainweb.com |
 | `GHCR_READ_TOKEN` | Read-only GHCR token (`read:packages`) used as the k3s image pull secret for private container images. `platform.yml` rebuilds the `ghcr-creds` secret in namespace `qr` from this value (on infra changes and weekly), so when the token is rotated this Actions secret must be updated too, or the next Platform run puts the old token back. Current token expires around Dec 2027 |
-| `GH_PAT` | GitHub Personal Access Token (Contents + Pull requests: read/write) used by the GitOps commit-back step to push updated image tags to `master`. Also stored as a **Dependabot secret** so the auto-merge workflow merges as you, which is what triggers `deploy.yml` |
+| `GH_PAT` | GitHub Personal Access Token (Contents + Pull requests: read/write) used by the GitOps commit-back step to push updated image tags to `master`. Also stored as a **Dependabot secret** so the auto-merge workflow merges as you, which is what triggers `deploy.yml`. Also needs **Administration: read** so `external-checks.yml` can see whether the Pi runner is online |
+| `HEALTHCHECKS_PING_KEY` | Healthchecks.io project ping key. `monitoring.yml` writes it to `/etc/default/hc-heartbeat` (root only) on the Pi for the heartbeat timer, and `external-checks.yml` uses it to report the site and runner checks |
 | `GRAFANA_ADMIN_PASSWORD` | Admin password for the local Grafana instance |
 | `DISCORD_WEBHOOK_URL` | Discord webhook URL for Grafana alert notifications. `monitoring.yml` writes it into the untracked `grafana.env` on the Pi, and `contactpoints.yaml` reads it as `$DISCORD_WEBHOOK_URL` |
 | `PI_SSH_KEY` | Private SSH key for GitHub Actions → Raspberry Pi connections |
@@ -222,6 +223,18 @@ Alert rules are provisioned from `monitoring/grafana-provisioning/alerting/rules
 | **Monitoring Stack Down** | Prometheus or kube-state-metrics unreachable for 2 minutes | Critical |
 
 Alerts are delivered via **Discord** webhook. The Velero alert targets only the `schedule="daily-backup"` production metric and has a 5-minute grace period to avoid false positives from transient scrape gaps.
+
+### Outside alerts (when the Pi itself is down)
+
+Grafana runs on the Pi, so it can't tell you when the Pi is dead. [Healthchecks.io](https://healthchecks.io) (free plan) covers that and posts to Discord:
+
+| Check (slug) | Who pings it | Alerts when |
+|---|---|---|
+| `pi-heartbeat` | systemd timer on the Pi (`pi/healthchecks/`), every 5 min | Pings stop: Pi crashed, lost power or lost internet |
+| `qr-site` | `external-checks.yml` on GitHub's runners, every 15 min | `https://qr.blainweb.com` doesn't return 2xx/3xx after 3 tries |
+| `pi-runner` | `external-checks.yml`, every 15 min | The self-hosted runner shows as offline in GitHub |
+
+Healthchecks.io only notifies on a change of state, so an outage gives one "down" and one "up" message. Setup steps and what to do for each alert are in [docs/runbook.md](docs/runbook.md#outside-alerts-healthchecksio).
 
 ---
 

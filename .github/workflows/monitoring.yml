@@ -12,6 +12,7 @@ on:
       - "monitoring/**"
       - "docker-compose.yml"
       - "Caddyfile"
+      - "pi/**"
       - ".github/workflows/monitoring.yml"
   workflow_dispatch:
 
@@ -36,6 +37,36 @@ jobs:
           else
             echo "WARNING: ~/apps/devops-qr is not a git repo. Skipping sync."
           fi
+
+      # Outside alerting: a systemd timer pings Healthchecks.io every 5 min.
+      # If the Pi dies the pings stop and Healthchecks.io alerts Discord, which
+      # the monitoring stack on the Pi can't do for its own outage.
+      # Runs early so a later failing step can't stop the heartbeat installing.
+      - name: Install Healthchecks.io heartbeat timer
+        shell: bash
+        env:
+          HC_PING_KEY: ${{ secrets.HEALTHCHECKS_PING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HC_PING_KEY:-}" ]; then
+            echo "::warning::HEALTHCHECKS_PING_KEY secret not set; skipping heartbeat install."
+            exit 0
+          fi
+          cd ~/apps/devops-qr
+
+          # Secret goes in a root-only file, never in git or the unit file.
+          printf 'HC_PING_KEY=%s\n' "$HC_PING_KEY" \
+            | sudo install -m 600 -o root -g root /dev/stdin /etc/default/hc-heartbeat
+
+          sudo install -m 644 pi/healthchecks/hc-heartbeat.service /etc/systemd/system/
+          sudo install -m 644 pi/healthchecks/hc-heartbeat.timer /etc/systemd/system/
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now hc-heartbeat.timer
+
+          # Send one ping now so a broken key or URL fails this step.
+          sudo systemctl start hc-heartbeat.service
+          systemctl list-timers hc-heartbeat.timer --no-pager
+          echo "✅ Heartbeat ping sent; timer active"
 
       # --- keep provisioning dirs clean on every deploy ---
       - name: Remove untracked provisioning files
