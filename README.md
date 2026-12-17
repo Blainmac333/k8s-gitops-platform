@@ -65,7 +65,7 @@ All sensitive credentials are stored securely in **GitHub Actions Secrets**.
 | `GHCR_READ_TOKEN` | Read-only GHCR token (`read:packages`) used as the k3s image pull secret for private container images. `platform.yml` rebuilds the `ghcr-creds` secret in namespace `qr` from this value (on infra changes and weekly), so when the token is rotated this Actions secret must be updated too, or the next Platform run puts the old token back. Current token expires around Dec 2027 |
 | `GH_PAT` | GitHub Personal Access Token (Contents + Pull requests: read/write) used by the GitOps commit-back step to push updated image tags to `master`. Also stored as a **Dependabot secret** so the auto-merge workflow merges as you, which is what triggers `deploy.yml` |
 | `GRAFANA_ADMIN_PASSWORD` | Admin password for the local Grafana instance |
-| `DISCORD_WEBHOOK_URL` | Discord webhook URL for Grafana alert notifications |
+| `DISCORD_WEBHOOK_URL` | Discord webhook URL for Grafana alert notifications. `monitoring.yml` writes it into the untracked `grafana.env` on the Pi, and `contactpoints.yaml` reads it as `$DISCORD_WEBHOOK_URL` |
 | `PI_SSH_KEY` | Private SSH key for GitHub Actions → Raspberry Pi connections |
 | `PI_SSH_HOST` | Hostname/IP of the Raspberry Pi |
 | `PI_SSH_USER` | SSH username for Pi connections |
