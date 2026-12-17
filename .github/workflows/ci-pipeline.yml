@@ -1,18 +1,29 @@
 name: Build and Test
 
+# Runs once per PR commit. It used to also run on every branch push, so each
+# PR commit ran this whole job twice (once for "push", once for "pull_request").
 on:
   pull_request:
     branches:
       - master
-  push:
-    branches-ignore:
-      - master
 
 permissions:
+  contents: read
   security-events: write
 
+# A new commit on the same PR cancels the older, now-outdated run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+# Images are built and scanned locally only. Nothing is pushed anywhere:
+# deploy.yml builds the real images and pushes them to GHCR.
+env:
+  API_IMAGE: qr-code-api:ci-${{ github.sha }}
+  FRONTEND_IMAGE: qr-code-frontend:ci-${{ github.sha }}
+
 jobs:
-  build-and-push:
+  build-and-scan:
     runs-on: ubuntu-22.04
 
     steps:
@@ -33,13 +44,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
 
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-
-      # --- API image: build → scan → push ---
+      # --- API image: build → scan ---
       - name: Build API Docker image
         id: build-api
         uses: docker/build-push-action@v7
@@ -48,7 +53,7 @@ jobs:
           file: ./api/Dockerfile
           push: false
           load: true
-          tags: ${{ secrets.DOCKER_USERNAME }}/qr-code-api:${{ github.sha }}
+          tags: ${{ env.API_IMAGE }}
 
       # Gate: fails the build if a fixable CRITICAL CVE is present.
       # Table format is used because sarif format triggers on all severities
@@ -56,7 +61,7 @@ jobs:
       - name: Scan API image - gate
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: '${{ secrets.DOCKER_USERNAME }}/qr-code-api:${{ github.sha }}'
+          image-ref: '${{ env.API_IMAGE }}'
           format: 'table'
           severity: 'CRITICAL'
           exit-code: '1'
@@ -69,7 +74,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         if: always() && steps.build-api.result == 'success'
         with:
-          image-ref: '${{ secrets.DOCKER_USERNAME }}/qr-code-api:${{ github.sha }}'
+          image-ref: '${{ env.API_IMAGE }}'
           format: 'sarif'
           output: 'trivy-api.sarif'
           severity: 'CRITICAL,HIGH'
@@ -83,10 +88,7 @@ jobs:
           sarif_file: 'trivy-api.sarif'
           category: 'trivy-api'
 
-      - name: Push API Docker image
-        run: docker push ${{ secrets.DOCKER_USERNAME }}/qr-code-api:${{ github.sha }}
-
-      # --- Frontend image: build → scan → push ---
+      # --- Frontend image: build → scan ---
       - name: Build Frontend Docker image
         id: build-frontend
         uses: docker/build-push-action@v7
@@ -95,12 +97,12 @@ jobs:
           file: ./front-end-nextjs/Dockerfile
           push: false
           load: true
-          tags: ${{ secrets.DOCKER_USERNAME }}/qr-code-frontend:${{ github.sha }}
+          tags: ${{ env.FRONTEND_IMAGE }}
 
       - name: Scan Frontend image - gate
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: '${{ secrets.DOCKER_USERNAME }}/qr-code-frontend:${{ github.sha }}'
+          image-ref: '${{ env.FRONTEND_IMAGE }}'
           format: 'table'
           severity: 'CRITICAL'
           exit-code: '1'
@@ -111,7 +113,7 @@ jobs:
         uses: aquasecurity/trivy-action@v0.36.0
         if: always() && steps.build-frontend.result == 'success'
         with:
-          image-ref: '${{ secrets.DOCKER_USERNAME }}/qr-code-frontend:${{ github.sha }}'
+          image-ref: '${{ env.FRONTEND_IMAGE }}'
           format: 'sarif'
           output: 'trivy-frontend.sarif'
           severity: 'CRITICAL,HIGH'
@@ -124,6 +126,3 @@ jobs:
         with:
           sarif_file: 'trivy-frontend.sarif'
           category: 'trivy-frontend'
-
-      - name: Push Frontend Docker image
-        run: docker push ${{ secrets.DOCKER_USERNAME }}/qr-code-frontend:${{ github.sha }}
