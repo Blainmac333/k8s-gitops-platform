@@ -1,19 +1,31 @@
 name: Build and Test
 
-# Runs once per PR commit. It used to also run on every branch push, so each
-# PR commit ran this whole job twice (once for "push", once for "pull_request").
+# Runs once per PR commit, once per merge to master, and weekly.
+# It used to also run on every branch push, so each PR commit ran this whole
+# job twice (once for "push", once for "pull_request").
+#
+# The master push and the weekly run are what fill the GitHub Security tab:
+# it lists alerts for the default branch, so scans from PR runs only show up
+# on the PR itself. The weekly run also catches new CVEs in images that
+# haven't changed. GitOps pin commits say [skip ci], so they don't run this.
 on:
   pull_request:
     branches:
       - master
+  push:
+    branches:
+      - master
+  schedule:
+    - cron: '0 6 * * 1' # Mondays 06:00 UTC
+  workflow_dispatch:
 
 permissions:
   contents: read
   security-events: write
 
-# A new commit on the same PR cancels the older, now-outdated run.
+# A new commit on the same PR (or branch) cancels the older, now-outdated run.
 concurrency:
-  group: ci-${{ github.event.pull_request.number }}
+  group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 # Images are built and scanned locally only. Nothing is pushed anywhere:
@@ -69,10 +81,15 @@ jobs:
 
       # Report: uploads CRITICAL+HIGH findings to the GitHub Security tab.
       # exit-code 0 so this never blocks the build on its own.
+      # always() makes it run even when the gate above failed, so you can see
+      # what failed the gate in the Security tab. It must check
+      # steps.<id>.outcome: steps have no `.result` field, so the old
+      # `steps.build-api.result == 'success'` was always false and these
+      # report and upload steps were always skipped.
       - name: Scan API image - report to Security tab
         id: scan-api
         uses: aquasecurity/trivy-action@v0.36.0
-        if: always() && steps.build-api.result == 'success'
+        if: always() && steps.build-api.outcome == 'success'
         with:
           image-ref: '${{ env.API_IMAGE }}'
           format: 'sarif'
@@ -84,6 +101,9 @@ jobs:
       - name: Upload API scan results to GitHub Security tab
         uses: github/codeql-action/upload-sarif@v4.39.6
         if: always() && steps.scan-api.outcome != 'skipped'
+        # Reporting only: a Security tab upload problem must never fail the
+        # required build-and-scan check (the gate step above does that).
+        continue-on-error: true
         with:
           sarif_file: 'trivy-api.sarif'
           category: 'trivy-api'
@@ -111,7 +131,7 @@ jobs:
       - name: Scan Frontend image - report to Security tab
         id: scan-frontend
         uses: aquasecurity/trivy-action@v0.36.0
-        if: always() && steps.build-frontend.result == 'success'
+        if: always() && steps.build-frontend.outcome == 'success'
         with:
           image-ref: '${{ env.FRONTEND_IMAGE }}'
           format: 'sarif'
@@ -123,6 +143,9 @@ jobs:
       - name: Upload Frontend scan results to GitHub Security tab
         uses: github/codeql-action/upload-sarif@v4.39.6
         if: always() && steps.scan-frontend.outcome != 'skipped'
+        # Reporting only: a Security tab upload problem must never fail the
+        # required build-and-scan check (the gate step above does that).
+        continue-on-error: true
         with:
           sarif_file: 'trivy-frontend.sarif'
           category: 'trivy-frontend'
