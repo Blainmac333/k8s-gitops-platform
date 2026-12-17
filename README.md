@@ -108,7 +108,7 @@ The **Protect Master** ruleset requires the `build-and-scan` check and an up-to-
 | **Build and Test** | Pull requests to `master` (once per commit, older runs cancelled); pushes to `master`; Mondays 06:00 UTC; manual | Job `build-and-scan` builds both images locally and runs the Trivy gate, so a PR with a fixable CRITICAL CVE fails before it can merge. Also uploads Trivy SARIF reports to the repo's **Security** tab (the `master` and weekly runs keep those alerts current). Pushes nothing. |
 | **Build, Push, and Deploy to Pi** | Push to `master` | Builds ARM64 images for backend and frontend on native ARM runners, tags them with the Git commit SHA and pushes to GHCR. A second job pins the new image tags in `k8s/` and commits back to `master`. Finally the Pi runner asks Argo CD to sync, confirms both Deployments run the new image tag, and smoke tests the new release end to end. Usually 1 to 2 minutes in total, with about 20 to 40 seconds on the Pi. |
 | **Platform** | Push to `master` touching `infra/**` or the k8s exporter manifests in `monitoring/`; Sundays 04:00 UTC; manual | Re-applies cluster setup on the Pi: GHCR pull secret, Argo CD and the `qr-app` Application, Velero (credentials, chart, schedules, metrics Service), cert-manager, MetalLB, Traefik config, cAdvisor and kube-state-metrics. The weekly run puts back anything that drifted. |
-| **Monitoring** | Push to `master` touching `monitoring/**`, `docker-compose.yml`, `Caddyfile` or `pi/**`; manual | Syncs `~/apps/devops-qr` on the Pi, writes `grafana.env` from secrets (Grafana admin password, Discord webhook), installs the Healthchecks.io heartbeat timer, runs `docker compose up -d`, validates `prometheus.yml` with `promtool` and hot-reloads it (`/-/reload`, no scrape gap), restarts Alloy and Grafana and waits until each is ready, then reloads Caddy. |
+| **Monitoring** | Push to `master` touching `monitoring/**`, `docker-compose.yml`, `Caddyfile` or `pi/**`; manual | Syncs `~/apps/devops-qr` on the Pi, writes `grafana.env` from secrets (Grafana admin password, Discord webhook), installs the Healthchecks.io heartbeat timer and crash logging (persistent journal, under-voltage check), runs `docker compose up -d`, validates `prometheus.yml` with `promtool` and hot-reloads it (`/-/reload`, no scrape gap), restarts Alloy and Grafana and waits until each is ready, then reloads Caddy. |
 | **Dependabot auto-merge** | Dependabot PRs | Approves Dependabot PRs and enables auto-merge using `GH_PAT`. Merges made with the default `GITHUB_TOKEN` do not trigger other workflows, so the PAT is what makes a Dependabot merge start a deploy. |
 | **Dependabot rebase queue** | Push to `master`; after each deploy or Build and Test run; hourly; manual | Because `master` must be up to date to merge, a batch of Dependabot PRs gets stuck "behind" after the first one merges. This updates the oldest behind PR (the "Update branch" button, via the API), waits for it to merge, then moves to the next, so a weekly batch drains with no clicks. |
 | **External checks** | Every 15 minutes; manual | Runs on GitHub's runners, outside the Pi: checks `https://qr.blainweb.com` and whether the Pi runner is online, and reports both to Healthchecks.io (see [Outside alerts](#outside-alerts-when-the-pi-itself-is-down)). |
@@ -256,6 +256,12 @@ Alert rules are provisioned from `monitoring/grafana-provisioning/alerting/rules
 | **PersistentVolume Almost Full** | PV usage > 85% for 5 minutes | Warning |
 | **Pod OOMKilled** | Container terminated with OOMKilled reason | Warning |
 | **Monitoring Stack Down** | Prometheus or kube-state-metrics unreachable for 2 minutes | Critical |
+| **Pi Under-Voltage** | `vcgencmd get_throttled` reports under-voltage since boot | Critical |
+| **Pi Throttle Check Not Running** | Under-voltage flags not updated for 5 minutes | Warning |
+| **Pi CPU Temperature High** | CPU > 75°C for 5 minutes | Warning |
+| **Pi Kernel OOM Kill** | Kernel OOM killer ran in the last 10 minutes | Warning |
+| **Pi Swap Usage High** | Swap > 50% for 10 minutes | Warning |
+| **Pi Kernel Errors In Logs** | Kernel logged SD card, filesystem or hang errors (Loki query) | Critical |
 
 Alerts are delivered via **Discord** webhook. `contactpoints.yaml` reads the URL as `$DISCORD_WEBHOOK_URL` from `grafana.env`, so the secret is never written into a tracked file. The Velero alert targets only the `schedule="daily-backup"` production metric and has a 5-minute grace period to avoid false positives from transient scrape gaps.
 
@@ -270,6 +276,10 @@ Grafana runs on the Pi, so it can't tell you when the Pi is dead. [Healthchecks.
 | `pi-runner` | `external-checks.yml`, every 15 min | The self-hosted runner shows as offline in GitHub |
 
 Healthchecks.io only notifies on a change of state, so an outage gives one "down" and one "up" message. Setup steps and what to do for each alert are in [docs/runbook.md](docs/runbook.md#outside-alerts-healthchecksio).
+
+### Crash logging
+
+The Pi's systemd journal is kept on disk (`pi/crash-logging/`), so logs and kernel messages from before a crash survive the reboot (`journalctl -b -1`). Alloy also ships the journal to Loki with `unit`, `transport`, `priority` and `boot_id` labels, and a 30s timer exports the Pi's under-voltage/throttle flags to node-exporter for the Pi alerts above. After a crash, follow [docs/pi-crash-checklist.md](docs/pi-crash-checklist.md).
 
 ---
 

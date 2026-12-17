@@ -332,3 +332,232 @@ groups:
                 - evaluator:
                     type: lt
                     params: [1]
+
+  # Rules that catch the usual reasons a Raspberry Pi crashes or freezes:
+  # weak power supply, overheating, running out of memory, and SD card errors.
+  # What to do for each: docs/runbook.md and docs/pi-crash-checklist.md.
+  - orgId: 1
+    name: pi-host
+    folder: Alerts
+    interval: 1m
+    rules:
+
+      - uid: pi-under-voltage
+        title: Pi Under-Voltage
+        condition: C
+        for: 0m
+        noDataState: OK
+        annotations:
+          summary: "The Pi has had under-voltage since it last booted"
+          description: "vcgencmd get_throttled reports under-voltage since boot. A weak power supply or cable is a common cause of crashes and SD card corruption. This stays firing until the next reboot."
+        labels:
+          severity: critical
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 300
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: 'max(rpi_throttled{flag="under_voltage_since_boot"})'
+              instant: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: max
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+
+      - uid: pi-throttle-check-broken
+        title: Pi Throttle Check Not Running
+        condition: C
+        for: 10m
+        noDataState: Alerting
+        annotations:
+          summary: "The Pi under-voltage check is not reporting"
+          description: "rpi-throttled.timer has not written fresh flags for 5 minutes, or vcgencmd failed. Under-voltage would go unnoticed. On the Pi: systemctl status rpi-throttled.timer rpi-throttled.service"
+        labels:
+          severity: warning
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: '(1 - max(rpi_throttled_check_ok)) + ((time() - max(node_textfile_mtime_seconds{file=~".*rpi_throttled.prom"})) > bool 300)'
+              instant: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+
+      - uid: pi-cpu-temp-high
+        title: Pi CPU Temperature High
+        condition: C
+        for: 5m
+        noDataState: OK
+        annotations:
+          summary: "Pi CPU temperature is above 75°C"
+          description: "CPU temperature has been above 75°C for 5 minutes (current: {{ $values.B.Value | printf \"%.1f\" }}°C). The Pi slows itself down at 80-85°C. Check the fan/heatsink and airflow."
+        labels:
+          severity: warning
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: 'max(node_thermal_zone_temp)'
+              instant: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [75]
+
+      - uid: pi-oom-kill
+        title: Pi Kernel OOM Kill
+        condition: C
+        for: 0m
+        noDataState: OK
+        annotations:
+          summary: "The Pi kernel killed a process because it ran out of memory"
+          description: "The kernel OOM killer ran {{ $values.B.Value | printf \"%.0f\" }} time(s) in the last 10 minutes. Any process can be picked, including k3s or Docker. Find which one with: journalctl -k | grep -i oom"
+        labels:
+          severity: warning
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: 'increase(node_vmstat_oom_kill[10m])'
+              instant: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: max
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+
+      - uid: pi-swap-high
+        title: Pi Swap Usage High
+        condition: C
+        for: 10m
+        noDataState: OK
+        annotations:
+          summary: "The Pi is using more than half of its swap"
+          description: "Swap use has been above 50% for 10 minutes (current: {{ $values.B.Value | printf \"%.1f\" }}%). Heavy swapping on an SD card makes the Pi very slow and can look like a freeze."
+        labels:
+          severity: warning
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: '(1 - node_memory_SwapFree_bytes / node_memory_SwapTotal_bytes) * 100 and node_memory_SwapTotal_bytes > 0'
+              instant: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [50]
+
+      - uid: pi-kernel-errors
+        title: Pi Kernel Errors In Logs
+        condition: C
+        for: 0m
+        noDataState: OK
+        annotations:
+          summary: "The Pi kernel logged disk, filesystem or hang errors"
+          description: "{{ $values.B.Value | printf \"%.0f\" }} kernel log line(s) in the last 10 minutes look like SD card, filesystem or hang errors. In Grafana Explore (Loki) run: {job=\"journal\", transport=\"kernel\"}"
+        labels:
+          severity: critical
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: loki
+            model:
+              expr: 'sum(count_over_time({job="journal", transport="kernel"} |~ `(?i)(mmc[0-9]+:.*(error|timeout)|i/o error|ext4-fs (error|warning)|soft lockup|hung_task|blocked for more than|self-detected stall|watchdog: bug)` [10m]))'
+              queryType: instant
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]

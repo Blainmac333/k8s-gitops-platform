@@ -68,6 +68,56 @@ jobs:
           systemctl list-timers hc-heartbeat.timer --no-pager
           echo "✅ Heartbeat ping sent; timer active"
 
+      # Crash logging (see docs/pi-crash-checklist.md):
+      # 1. Persistent journal, so `journalctl -b -1` shows the logs from before
+      #    a crash. Kernel messages (what the Pi prints on its screen) are in it.
+      # 2. A 30s timer that writes the Pi's under-voltage/throttle flags for
+      #    node-exporter's textfile collector.
+      # Runs before `compose up` so node-exporter finds the textfile folder.
+      # Deliberately no hardware watchdog yet: an automatic reboot would hide
+      # the crash we want to see.
+      - name: Install crash logging (persistent journal + throttle check)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ~/apps/devops-qr/pi/crash-logging
+
+          echo "→ Persistent journald"
+          sudo install -d -m 755 /etc/systemd/journald.conf.d
+          sudo install -m 644 90-persistent-journal.conf /etc/systemd/journald.conf.d/
+          sudo install -d -m 2755 -o root -g systemd-journal /var/log/journal
+          sudo systemd-tmpfiles --create --prefix /var/log/journal
+          sudo systemctl restart systemd-journald
+          # Move what is in RAM so far onto disk.
+          sudo journalctl --flush
+
+          echo "---- effective journald settings ----"
+          sudo systemd-analyze cat-config systemd/journald.conf | grep -Ev '^\s*(#|$)'
+          MID=$(cat /etc/machine-id)
+          if [ -d "/var/log/journal/$MID" ]; then
+            echo "✅ Journal is on disk at /var/log/journal/$MID"
+          else
+            echo "❌ /var/log/journal/$MID missing, journal still in RAM"; exit 1
+          fi
+          journalctl --disk-usage
+          echo "Boots on record (only this one until the next reboot):"
+          journalctl --list-boots --no-pager | tail -5
+
+          echo "→ Throttle flags for node-exporter"
+          sudo install -d -m 755 /var/lib/node_exporter/textfile
+          sudo install -m 755 rpi-throttled.sh /usr/local/bin/rpi-throttled.sh
+          sudo install -m 644 rpi-throttled.service rpi-throttled.timer /etc/systemd/system/
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now rpi-throttled.timer
+          sudo systemctl start rpi-throttled.service
+          cat /var/lib/node_exporter/textfile/rpi_throttled.prom
+          grep -q '^rpi_throttled_check_ok 1' /var/lib/node_exporter/textfile/rpi_throttled.prom \
+            || echo "::warning::vcgencmd get_throttled could not be read; the under-voltage alert won't work."
+
+          # With nobody logged in, the screen may go blank after a while, and a
+          # frozen Pi can't wake it. consoleblank=0 keeps crash text visible.
+          echo "Console blanking (0 = never): $(cat /sys/module/kernel/parameters/consoleblank 2>/dev/null || echo unknown)s"
+
       # --- keep provisioning dirs clean on every deploy ---
       - name: Remove untracked provisioning files
         run: |
@@ -174,6 +224,17 @@ jobs:
           echo "---- container prometheus.yml grep ----"
           docker exec "$PROM" sh -lc "grep -En \"job_name:[[:space:]]*['\\\"]?velero['\\\"]?\" /etc/prometheus/prometheus.yml || echo '❌ velero job not found inside container'"
           docker exec "$PROM" sh -lc "grep -En \"job_name:[[:space:]]*['\\\"]?cadvisor-k8s['\\\"]?\" /etc/prometheus/prometheus.yml || echo '❌ cadvisor-k8s job not found inside container'"
+
+          echo "---- crash-logging metrics (from node-exporter) ----"
+          for q in 'rpi_throttled_check_ok' 'max(node_thermal_zone_temp)' 'node_vmstat_oom_kill'; do
+            for i in $(seq 1 10); do
+              v=$(docker exec "$PROM" wget -qO- "http://localhost:9090/api/v1/query?query=$(jq -rn --arg q "$q" '$q|@uri')" \
+                | jq -r '.data.result[0].value[1] // empty')
+              [ -n "$v" ] && break
+              sleep 3
+            done
+            echo "$q = ${v:-MISSING}"
+          done
 
           echo "---- active targets ----"
           docker exec "$PROM" wget -qO- 'http://localhost:9090/api/v1/targets' \

@@ -1,13 +1,48 @@
 // --- Host-level logs via systemd journal — this Pi uses
 // journald, not rsyslog flat files, so we read the journal
 // directly rather than tailing /var/log/syslog (which doesn't
-// get written here)
+// get written here). This includes kernel messages (the errors
+// printed on the Pi's screen), because journald reads them from
+// /dev/kmsg. pi/crash-logging/ makes the journal persistent, so it
+// lives in /var/log/journal (mounted into this container).
 loki.source.journal "journal_logs" {
-  forward_to = [loki.process.journal_logs.receiver]
+  forward_to    = [loki.process.journal_logs.receiver]
+  relabel_rules = loki.relabel.journal_labels.rules
   labels = {
     job = "journal",
   }
   max_age = "24h"
+}
+
+// Turn useful journal fields into Loki labels, so you can filter with e.g.
+//   {job="journal", transport="kernel"}         kernel messages only
+//   {job="journal", priority=~"emerg|alert|crit|err|warning"}
+//   {job="journal", unit="k3s.service"}
+//   {job="journal", boot_id="..."}             one boot (find ids with journalctl --list-boots)
+// Keep labels few and low-variety: every new value makes a new Loki stream.
+loki.relabel "journal_labels" {
+  forward_to = []
+
+  rule {
+    source_labels = ["__journal__systemd_unit"]
+    target_label  = "unit"
+  }
+  rule {
+    source_labels = ["__journal__transport"]
+    target_label  = "transport"
+  }
+  rule {
+    source_labels = ["__journal_priority_keyword"]
+    target_label  = "priority"
+  }
+  rule {
+    source_labels = ["__journal__boot_id"]
+    target_label  = "boot_id"
+  }
+  rule {
+    source_labels = ["__journal__hostname"]
+    target_label  = "host"
+  }
 }
 
 loki.process "journal_logs" {
