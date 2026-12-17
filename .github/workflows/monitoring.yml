@@ -38,7 +38,8 @@ jobs:
             echo "WARNING: ~/apps/devops-qr is not a git repo. Skipping sync."
           fi
 
-      # Outside alerting: a systemd timer pings Healthchecks.io every 5 min.
+      # Outside alerting: a systemd timer reports the Pi heartbeat, the site and
+      # the runner to Healthchecks.io every 5 min.
       # If the Pi dies the pings stop and Healthchecks.io alerts Discord, which
       # the monitoring stack on the Pi can't do for its own outage.
       # Runs early so a later failing step can't stop the heartbeat installing.
@@ -58,15 +59,19 @@ jobs:
           printf 'HC_PING_KEY=%s\n' "$HC_PING_KEY" \
             | sudo install -m 600 -o root -g root /dev/stdin /etc/default/hc-heartbeat
 
+          sudo install -m 755 pi/healthchecks/hc-checks.sh /usr/local/bin/hc-checks
           sudo install -m 644 pi/healthchecks/hc-heartbeat.service /etc/systemd/system/
           sudo install -m 644 pi/healthchecks/hc-heartbeat.timer /etc/systemd/system/
           sudo systemctl daemon-reload
           sudo systemctl enable --now hc-heartbeat.timer
 
-          # Send one ping now so a broken key or URL fails this step.
-          sudo systemctl start hc-heartbeat.service
+          # Run the checks once now so a broken key or slug fails this step.
+          if ! sudo systemctl start hc-heartbeat.service; then
+            journalctl -u hc-heartbeat.service -n 20 --no-pager || true
+            exit 1
+          fi
           systemctl list-timers hc-heartbeat.timer --no-pager
-          echo "✅ Heartbeat ping sent; timer active"
+          echo "✅ Healthchecks pings sent; timer active"
 
       # Crash logging (see docs/pi-crash-checklist.md):
       # 1. Persistent journal, so `journalctl -b -1` shows the logs from before

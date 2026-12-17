@@ -1,4 +1,5 @@
-# Sends one "I'm alive" ping to Healthchecks.io. Run every 5 minutes by
+# Runs hc-checks (pi/healthchecks/hc-checks.sh), which reports the Pi
+# heartbeat, the site and the runner to Healthchecks.io. Run every 5 minutes by
 # hc-heartbeat.timer. If the Pi crashes, loses power or loses its internet
 # connection, the pings stop and Healthchecks.io alerts Discord.
 #
@@ -6,7 +7,7 @@
 # it to /etc/default/hc-heartbeat (root only) from the HEALTHCHECKS_PING_KEY
 # Actions secret.
 [Unit]
-Description=Healthchecks.io heartbeat ping for the Pi
+Description=Healthchecks.io checks for the Pi (heartbeat, site, runner)
 Wants=network-online.target
 After=network-online.target
 
@@ -15,4 +16,4 @@ Type=oneshot
 EnvironmentFile=/etc/default/hc-heartbeat
 # Run as a throwaway unprivileged user; it only needs the network.
 DynamicUser=yes
-ExecStart=/usr/bin/curl -fsS --max-time 10 --retry 3 -o /dev/null https://hc-ping.com/${HC_PING_KEY}/pi-heartbeat
+ExecStart=/usr/local/bin/hc-checks
