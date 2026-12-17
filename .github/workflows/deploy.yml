@@ -6,9 +6,13 @@ on:
       - master
   workflow_dispatch:
 
+# Only one deploy at a time. A newer push waits in the queue instead of
+# cancelling a deploy that is already running on the Pi (cancelling midway can
+# leave a release live that was never smoke tested). If several pushes queue
+# up, GitHub keeps only the newest pending run.
 concurrency:
   group: deploy-pi
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   build-and-push:
@@ -61,8 +65,10 @@ jobs:
             ghcr.io/${{ env.OWNER_LC }}/qr-frontend:latest
             ghcr.io/${{ env.OWNER_LC }}/qr-frontend:${{ github.sha }}
 
+  # Runs AFTER gitops-update, so Argo CD deploys the new image tags and the
+  # checks below verify the release that was just built.
   deploy:
-    needs: build-and-push
+    needs: [build-and-push, gitops-update]
     runs-on: [self-hosted, Linux, ARM64]
     permissions:
       contents: write
@@ -197,34 +203,52 @@ jobs:
           cd ~/apps/devops-qr
           kubectl apply -f infra/argocd/app-qr.yaml
 
-      - name: Wait for qr-app to sync & become Healthy
+      - name: Wait for Argo CD to deploy this commit's images
+        shell: bash
+        env:
+          WANT_SHA: ${{ github.sha }}
         run: |
-          set -e
+          set -euo pipefail
 
-          # Phase 1: wait for ArgoCD to sync (up to 5 min).
-          # Sync=Synced means ArgoCD has applied the new image tag to the Deployments.
-          # Health can lag significantly on a Pi, so we don't block on it here.
-          echo "Waiting for ArgoCD sync..."
-          SYNC=""
+          # gitops-update already pinned k8s/ to this commit's image tags.
+          # Ask Argo CD to re-check Git now instead of waiting up to 3 min
+          # for its normal poll. Auto-sync then applies the change.
+          kubectl -n argocd annotate application qr-app \
+            argocd.argoproj.io/refresh=normal --overwrite
+
+          image_of() {
+            kubectl -n qr get deploy "$1" \
+              -o jsonpath="{.spec.template.spec.containers[?(@.name=='$1')].image}" 2>/dev/null || true
+          }
+
+          # Phase 1 (up to 5 min): wait until Argo is Synced AND both
+          # Deployments point at the new tag. "Synced" alone is not enough:
+          # Argo can be Synced to the previous commit before it notices the
+          # new one.
+          echo "Waiting for Argo CD to roll out images tagged ${WANT_SHA}..."
+          ok=false
           for i in $(seq 1 60); do
             SYNC=$(kubectl -n argocd get application qr-app -o jsonpath='{.status.sync.status}' 2>/dev/null || echo "")
-            HEALTH=$(kubectl -n argocd get application qr-app -o jsonpath='{.status.health.status}' 2>/dev/null || echo "")
-            echo "qr-app -> sync=${SYNC:-?} health=${HEALTH:-?}"
-            [ "$SYNC" = "Synced" ] && break
+            REV=$(kubectl -n argocd get application qr-app -o jsonpath='{.status.sync.revision}' 2>/dev/null || echo "")
+            BE=$(image_of qr-backend)
+            FE=$(image_of qr-frontend)
+            echo "sync=${SYNC:-?} revision=${REV:0:7} backend=${BE##*:} frontend=${FE##*:}"
+            if [ "$SYNC" = "Synced" ] && [ "${BE##*:}" = "$WANT_SHA" ] && [ "${FE##*:}" = "$WANT_SHA" ]; then
+              ok=true
+              break
+            fi
             sleep 5
           done
 
-          if [ "${SYNC:-}" != "Synced" ]; then
-            echo "ArgoCD did not reach Synced in time"
+          if [ "$ok" != true ]; then
+            echo "❌ Argo CD did not deploy images tagged ${WANT_SHA} in time"
             kubectl -n argocd get application qr-app -o yaml | sed -n '1,200p' || true
             exit 1
           fi
 
-          echo "ArgoCD synced. Waiting for deployment rollouts..."
+          echo "✅ Argo CD synced the new images. Waiting for pods to roll out..."
 
-          # Phase 2: wait for the actual Deployment rollouts (up to 10 min each).
-          # kubectl rollout status is authoritative — it watches the Deployment directly
-          # and passes as soon as the new pods are available, without ArgoCD lag.
+          # Phase 2 (up to 10 min each): wait for the new pods to be running.
           kubectl -n qr rollout status deploy/qr-backend --timeout=600s || {
             echo "=== qr-backend rollout failed ==="
             kubectl -n qr get pods -o wide || true
@@ -240,7 +264,7 @@ jobs:
             exit 1
           }
 
-          echo "Both deployments rolled out successfully."
+          echo "✅ qr-backend and qr-frontend are running ${WANT_SHA}."
 
       # --- keep provisioning dirs clean on every deploy ---
       - name: Remove untracked provisioning files
@@ -893,8 +917,10 @@ jobs:
           fi
           echo "Smoke test passed ✅"
 
+  # Pins the new image tags in k8s/ and pushes to master. Runs BEFORE the Pi
+  # deploy job so the smoke test checks the new release, not the old one.
   gitops-update:
-    needs: deploy
+    needs: build-and-push
     runs-on: ubuntu-latest
     permissions:
       contents: write

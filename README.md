@@ -88,7 +88,7 @@ Images are built on GitHub-hosted runners. The **Raspberry Pi** runs a **self-ho
 | Workflow | Trigger | Description |
 |-----------|---------|--------------|
 | **Build and Test** | Pull requests to `master` and pushes to other branches | Builds both images and runs the Trivy gate, so a PR with a fixable CRITICAL CVE fails before it can merge. |
-| **Build, Push, and Deploy to Pi** | Push to `master` | Builds ARM64 images for backend and frontend, tags them with the Git commit SHA and pushes to GHCR. The Pi runner then refreshes the GHCR pull secret, syncs the monitoring stack, and waits for Argo CD. A final job pins the new image tags in `k8s/` and commits back to `master`, and Argo CD syncs the cluster. |
+| **Build, Push, and Deploy to Pi** | Push to `master` | Builds ARM64 images for backend and frontend, tags them with the Git commit SHA and pushes to GHCR. A second job then pins the new image tags in `k8s/` and commits back to `master`. Finally the Pi runner refreshes the GHCR pull secret, asks Argo CD to sync, confirms both Deployments run the new image tag, syncs the monitoring stack, and smoke tests the new release end to end. |
 | **Dependabot auto-merge** | Dependabot PRs | Approves Dependabot PRs and enables auto-merge using `GH_PAT`. Merges made with the default `GITHUB_TOKEN` do not trigger other workflows, so the PAT is what makes a Dependabot merge start a deploy. |
 | **Terraform** | PR / merge to `master` | Runs `terraform plan` on PRs (posts result as a PR comment) and `terraform apply` on merge for any DNS changes. |
 | **Velero Restore Test** | Mondays 02:30 UTC | Creates a test backup of a temporary namespace, verifies full restore integrity, then prunes old test backups (keeps 5). |
