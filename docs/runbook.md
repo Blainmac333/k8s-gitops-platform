@@ -306,7 +306,7 @@ sudo journalctl --disk-usage
 
 **What it means:** Docker containers (Grafana, Prometheus, Loki, Alloy, Caddy, ...) logged over 50 lines containing `error`, `panic` or `fatal` in 15 minutes, at least 3x a normal 15 minutes from the day before.
 
-**What to check:** Grafana → Explore → Loki: `{job="docker"} |~ "(?i)(error|panic|fatal)"`. Logs aren't labelled per container yet, so open a line to see its `filename`, then match the id with `docker ps --no-trunc`. On the Pi, `docker logs --since 30m <name>` for the likely one.
+**What to check:** Grafana → Explore → Loki: `{job="docker"} != "query=" |~ "(?i)(error|panic|fatal)"` (switch the query editor to **Code**, not Builder, before pasting). The `!= "query="` part hides Loki's own query logs, which repeat the word "error" from the alert's query. Logs aren't labelled per container yet, so open a line to see its `filename`, then match the id with `docker ps --no-trunc`. On the Pi, `docker logs --since 30m <name>` for the likely one.
 
 **How to fix:** Depends on the container. A restart loop (`docker ps` shows "Restarting") is the most common cause.
 
