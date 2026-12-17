@@ -62,7 +62,7 @@ All sensitive credentials are stored securely in **GitHub Actions Secrets**.
 | `KUBE_CONFIG` | Encoded kubeconfig for Raspberry Pi cluster access |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API token with DNS edit permissions |
 | `CLOUDFLARE_ZONE_ID` | Cloudflare Zone ID for blainweb.com |
-| `GHCR_READ_TOKEN` | Read-only GHCR token (`read:packages`) used as the k3s image pull secret for private container images. `deploy.yml` rebuilds the `ghcr-creds` secret in namespace `qr` from this value on every deploy, so when the token is rotated this Actions secret must be updated too, or the next deploy puts the old token back. Current token expires around Dec 2027 |
+| `GHCR_READ_TOKEN` | Read-only GHCR token (`read:packages`) used as the k3s image pull secret for private container images. `platform.yml` rebuilds the `ghcr-creds` secret in namespace `qr` from this value (on infra changes and weekly), so when the token is rotated this Actions secret must be updated too, or the next Platform run puts the old token back. Current token expires around Dec 2027 |
 | `GH_PAT` | GitHub Personal Access Token (Contents + Pull requests: read/write) used by the GitOps commit-back step to push updated image tags to `master`. Also stored as a **Dependabot secret** so the auto-merge workflow merges as you, which is what triggers `deploy.yml` |
 | `GRAFANA_ADMIN_PASSWORD` | Admin password for the local Grafana instance |
 | `DISCORD_WEBHOOK_URL` | Discord webhook URL for Grafana alert notifications |
@@ -88,13 +88,15 @@ Images are built on GitHub-hosted runners. The **Raspberry Pi** runs a **self-ho
 | Workflow | Trigger | Description |
 |-----------|---------|--------------|
 | **Build and Test** | Pull requests to `master` (once per commit) | Builds both images locally and runs the Trivy gate, so a PR with a fixable CRITICAL CVE fails before it can merge. Pushes nothing. |
-| **Build, Push, and Deploy to Pi** | Push to `master` | Builds ARM64 images for backend and frontend, tags them with the Git commit SHA and pushes to GHCR. A second job then pins the new image tags in `k8s/` and commits back to `master`. Finally the Pi runner refreshes the GHCR pull secret, asks Argo CD to sync, confirms both Deployments run the new image tag, syncs the monitoring stack, and smoke tests the new release end to end. |
+| **Build, Push, and Deploy to Pi** | Push to `master` | Builds ARM64 images for backend and frontend on native ARM runners, tags them with the Git commit SHA and pushes to GHCR. A second job pins the new image tags in `k8s/` and commits back to `master`. Finally the Pi runner asks Argo CD to sync, confirms both Deployments run the new image tag, and smoke tests the new release end to end. App only, so it takes about a minute on the Pi. |
+| **Platform** | Push to `master` touching `infra/**` or the k8s exporter manifests in `monitoring/`; Sundays 04:00 UTC; manual | Re-applies cluster setup on the Pi: GHCR pull secret, Argo CD and the `qr-app` Application, Velero (credentials, chart, schedules, metrics Service), cert-manager, MetalLB, Traefik config, cAdvisor and kube-state-metrics. The weekly run puts back anything that drifted. |
+| **Monitoring** | Push to `master` touching `monitoring/**`, `docker-compose.yml` or `Caddyfile`; manual | Syncs `~/apps/devops-qr` on the Pi, writes Grafana secrets, runs `docker compose up -d`, restarts Prometheus/Alloy/Grafana and waits until each is ready, then reloads Caddy. |
 | **Dependabot auto-merge** | Dependabot PRs | Approves Dependabot PRs and enables auto-merge using `GH_PAT`. Merges made with the default `GITHUB_TOKEN` do not trigger other workflows, so the PAT is what makes a Dependabot merge start a deploy. |
 | **Terraform** | PR / merge to `master` | Runs `terraform plan` on PRs (posts result as a PR comment) and `terraform apply` on merge for any DNS changes. |
 | **Velero Restore Test** | Mondays 02:30 UTC | Creates a test backup of a temporary namespace, verifies full restore integrity, then prunes old test backups (keeps 5). |
 | **Velero Cleanup** | Sundays 03:10 UTC | Deletes old test backups to manage storage space efficiently. |
 
-Dependabot checks GitHub Actions, pip, npm and Docker base images weekly (`.github/dependabot.yml`).
+Dependabot checks GitHub Actions, pip, npm, Docker base images and the docker-compose monitoring images weekly (`.github/dependabot.yml`).
 
 ### Key Features
 - ✅ **Full GitOps Deployment Flow** — Argo CD auto-syncs and self-heals the cluster from Git changes.  
