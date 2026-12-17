@@ -1,6 +1,6 @@
 # Credential Management
 
-This document covers how admin credentials are managed for Grafana and Argo CD, and how to reset them if needed.
+This document covers how admin credentials are managed for Grafana and Argo CD, how the GHCR image pull token is rotated, and how to reset them if needed.
 
 ---
 
@@ -39,8 +39,9 @@ GF_SERVER_ROOT_URL=https://grafana.blainweb.com
 
 If you need to change the password, update `grafana.env` on the Pi and restart Grafana as above. You can also reset it from the Grafana CLI without restarting:
 ```bash
-docker exec -it grafana grafana-cli admin reset-admin-password NEW_PASSWORD
+docker exec -it grafana grafana cli admin reset-admin-password NEW_PASSWORD
 ```
+Newer Grafana images use `grafana cli` (two words). The older `grafana-cli` binary may not exist.
 
 ---
 
@@ -118,9 +119,41 @@ Common mistakes:
 
 ---
 
+## GHCR image pull token
+
+### How it works
+
+The QR images on GHCR are private, so k3s needs a pull secret. The deploy workflow's "Ensure GHCR pull secret exists" step rebuilds the `ghcr-creds` docker-registry secret in namespace `qr` from the `GHCR_READ_TOKEN` Actions secret on every deploy, and attaches it to the `default` service account.
+
+The token is a classic personal access token with only the `read:packages` scope. The current one expires around December 2027.
+
+### Rotating the token
+
+1. Create a new classic token with only `read:packages`, and set a reminder before its expiry date.
+2. Update the `GHCR_READ_TOKEN` Actions secret. If you skip this, the next deploy puts the old token back.
+3. Update the live secret on the Pi so you don't have to wait for a deploy:
+   ```bash
+   read -rsp "GHCR token: " GHCR_TOKEN; echo
+   kubectl -n qr create secret docker-registry ghcr-creds \
+     --docker-server=ghcr.io \
+     --docker-username=Blainmac333 \
+     --docker-password="$GHCR_TOKEN" \
+     --dry-run=client -o yaml | kubectl apply -f -
+   unset GHCR_TOKEN
+   ```
+4. Check that a fresh pull works, for example by restarting a deployment and confirming the pod doesn't hit `ImagePullBackOff`:
+   ```bash
+   kubectl -n qr rollout restart deployment/qr-backend
+   kubectl -n qr rollout status deployment/qr-backend
+   ```
+5. Delete the old token in GitHub settings.
+
+---
+
 ## Summary
 
 | Service  | Credential storage         | Where to update               | Plaintext in git? |
 |----------|----------------------------|-------------------------------|-------------------|
 | Grafana  | `grafana.env` on Pi        | Edit file on Pi, restart      | No                |
 | Argo CD  | bcrypt hash in `helmchart.yaml` | PR to update the hash    | No (hash only)    |
+| GHCR pull | `GHCR_READ_TOKEN` Actions secret → `qr/ghcr-creds` | Actions secret + live secret | No |

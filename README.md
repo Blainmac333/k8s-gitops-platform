@@ -11,7 +11,7 @@ All services run under the **\*.blainweb.com** domain, routed through a **Cloudf
 
 | Service | Description | Stack |
 |----------|--------------|--------|
-| **QR Code App** | Users submit URLs to generate QR codes stored in S3-compatible cloud storage. | Frontend: Next.js / Backend: FastAPI |
+| **QR Code App** | Users submit URLs to generate QR codes, stored on a persistent volume in the cluster. | Frontend: Next.js / Backend: FastAPI |
 | **CV / Portfolio Website** | Personal website showcasing projects and experience. | React / Static Hosting |
 | **Grafana Dashboards** | Cluster and workload observability with real-time metrics, logs, and alerting — fully self-hosted. | Grafana + Prometheus + Loki + Alloy |
 | **Velero Backups** | Automated cluster backups and recovery validation. | Velero + Backblaze B2 |
@@ -31,7 +31,7 @@ All services run under the **\*.blainweb.com** domain, routed through a **Cloudf
 ### 🧩 Backend (FastAPI)
 - Developed using **Python** and **FastAPI**.  
 - Handles incoming URLs and generates QR codes.  
-- Stores generated images in **Backblaze B2 (S3-compatible)**.  
+- Saves generated images to a local **PersistentVolume** (`qrs-pvc`, mounted at `/data/qrs`) and serves them at `/qrs/<file>.png`.  
 - Runs on **Port 8000**, accessible via internal Kubernetes services.
 
 ---
@@ -39,7 +39,7 @@ All services run under the **\*.blainweb.com** domain, routed through a **Cloudf
 ## 🐳 Containerization & Deployment
 
 - Both frontend and backend have independent **Dockerfiles**.  
-- Images are built via **GitHub Actions** on every push to `master`.  
+- Images are built for ARM64 via **GitHub Actions** (GitHub-hosted runner with QEMU) on every push to `master`.  
 - Versioned images are pushed to **GitHub Container Registry (GHCR)**.  
 - Deployments are managed by **Argo CD** via Kubernetes manifests.  
 - Each deployment uses `revisionHistoryLimit: 2` to retain only two previous rollouts for clean rollback capability.  
@@ -62,7 +62,7 @@ All sensitive credentials are stored securely in **GitHub Actions Secrets**.
 | `KUBE_CONFIG` | Encoded kubeconfig for Raspberry Pi cluster access |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API token with DNS edit permissions |
 | `CLOUDFLARE_ZONE_ID` | Cloudflare Zone ID for blainweb.com |
-| `GHCR_READ_TOKEN` | Read-only GHCR token used as the k3s image pull secret for private container images |
+| `GHCR_READ_TOKEN` | Read-only GHCR token (`read:packages`) used as the k3s image pull secret for private container images. `deploy.yml` rebuilds the `ghcr-creds` secret in namespace `qr` from this value on every deploy, so when the token is rotated this Actions secret must be updated too, or the next deploy puts the old token back. Current token expires around Dec 2027 |
 | `GH_PAT` | GitHub Personal Access Token (Contents + Pull requests: read/write) used by the GitOps commit-back step to push updated image tags to `master`. Also stored as a **Dependabot secret** so the auto-merge workflow merges as you, which is what triggers `deploy.yml` |
 | `GRAFANA_ADMIN_PASSWORD` | Admin password for the local Grafana instance |
 | `DISCORD_WEBHOOK_URL` | Discord webhook URL for Grafana alert notifications |
@@ -81,26 +81,30 @@ Secrets are injected during CI/CD to:
 
 ## 🔁 CI/CD Pipeline (GitHub Actions)
 
-The **Raspberry Pi** runs a **self-hosted ARM64 GitHub Actions runner full-time**, enabling a completely autonomous CI/CD workflow.
+Images are built on GitHub-hosted runners. The **Raspberry Pi** runs a **self-hosted ARM64 GitHub Actions runner full-time**, which handles the deploy steps that need access to the cluster and the Docker stack on the Pi.
 
 ### Workflow Overview
 
 | Workflow | Trigger | Description |
 |-----------|---------|--------------|
-| **Build & Push** | Push to `master` | Builds Docker images for backend and frontend, scans them with Trivy, tags them with the Git commit SHA, and pushes to GHCR. |
-| **Deploy (GitOps)** | After Build & Push | Updates Kubernetes manifests with new image tags, commits back to `master`, and Argo CD automatically syncs the cluster. |
+| **Build and Test** | Pull requests to `master` and pushes to other branches | Builds both images and runs the Trivy gate, so a PR with a fixable CRITICAL CVE fails before it can merge. |
+| **Build, Push, and Deploy to Pi** | Push to `master` | Builds ARM64 images for backend and frontend, tags them with the Git commit SHA and pushes to GHCR. The Pi runner then refreshes the GHCR pull secret, syncs the monitoring stack, and waits for Argo CD. A final job pins the new image tags in `k8s/` and commits back to `master`, and Argo CD syncs the cluster. |
+| **Dependabot auto-merge** | Dependabot PRs | Approves Dependabot PRs and enables auto-merge using `GH_PAT`. Merges made with the default `GITHUB_TOKEN` do not trigger other workflows, so the PAT is what makes a Dependabot merge start a deploy. |
 | **Terraform** | PR / merge to `master` | Runs `terraform plan` on PRs (posts result as a PR comment) and `terraform apply` on merge for any DNS changes. |
 | **Velero Restore Test** | Mondays 02:30 UTC | Creates a test backup of a temporary namespace, verifies full restore integrity, then prunes old test backups (keeps 5). |
 | **Velero Cleanup** | Sundays 03:10 UTC | Deletes old test backups to manage storage space efficiently. |
+
+Dependabot checks GitHub Actions, pip, npm and Docker base images weekly (`.github/dependabot.yml`).
 
 ### Key Features
 - ✅ **Full GitOps Deployment Flow** — Argo CD auto-syncs and self-heals the cluster from Git changes.  
 - 🔁 **Zero-Downtime Rolling Updates** — Kubernetes manages rollout and rollback.  
 - 🔒 **Immutable Builds** — Each build is tied to a unique commit SHA tag.  
 - 🔄 **Self-Healing Cluster** — Argo CD restores drifted resources to match Git.  
-- 💻 **ARM64 Native Builds** — The Pi runner builds and deploys ARM-optimized containers.  
+- 💻 **ARM64 Images** — Images are cross-built for ARM64 on GitHub-hosted runners; the Pi runner deploys them.  
+- 🤖 **Automated Dependency Updates** — Dependabot PRs that pass CI are auto-merged and deployed.  
 - 🌍 **IaC DNS** — DNS changes reviewed via PR before being applied to Cloudflare.  
-- 🛡️ **Container Security Scanning** — Trivy scans every image for fixable CRITICAL CVEs before push; the build is blocked if any are found. CRITICAL/HIGH findings are also uploaded to the GitHub Security tab as SARIF reports.
+- 🛡️ **Container Security Scanning** — Trivy scans every image for fixable CRITICAL CVEs before push; the build is blocked if any are found.
 
 ---
 
@@ -120,7 +124,7 @@ Argo CD continuously monitors the Git repository and ensures the live cluster st
 | Property | Value |
 |-----------|--------|
 | **Namespace** | `argocd` |
-| **Repository** | `DevOps-Project` |
+| **Repository** | `k8s-gitops-platform` |
 | **Sync Policy** | Auto-sync, self-heal, prune |
 | **App Namespace** | `qr` |
 | **Managed Path** | `k8s/` |
@@ -254,7 +258,7 @@ The Raspberry Pi nodes run **Ubuntu Server (headless)**, migrated from the defau
 - **SSH keys managed via GitHub Actions Secrets** (`PI_SSH_KEY`, `PI_SSH_HOST`, `PI_SSH_USER`) — the runner authenticates non-interactively during CI/CD without any stored plain-text credentials.
 - The Pi accepts no inbound public internet connections — all external traffic enters via the **Cloudflare Tunnel**, and SSH is only reachable on the local network.
 
-Full migration notes are documented in `ssh-hardening-headless-migration.md`.
+Full migration notes are documented in [`docs/ssh-hardening-headless.md`](docs/ssh-hardening-headless.md).
 
 ---
 
@@ -265,12 +269,15 @@ Real operational issues encountered and resolved — included here because they 
 | Incident | Root Cause | Fix |
 |----------|------------|-----|
 | **Prometheus cardinality overage** | High-cardinality labels (per-request label dimensions) caused metric series to spike, exceeding Grafana Cloud's free-tier limit. | Identified offending jobs via the Grafana Cloud usage dashboard, dropped high-cardinality labels using `metric_relabel_configs`, and added a `sample_limit` guard in the scrape config. |
-| **YAML duplicate-key crash loop** | A duplicate key in a Kubernetes manifest (`env:` block) was silently accepted by `kubectl apply` but caused the pod to enter a crash loop at runtime. | Traced via pod logs and `kubectl describe`; fixed the manifest and added YAML linting (`yamllint`) to the CI pipeline to catch this class of error before deployment. |
-| **GHCR token expiry / image pull failure** | The k3s image pull secret (`GHCR_READ_TOKEN`) expired, causing new pod deployments to fail with `ImagePullBackOff`. | Rotated the token in GitHub Secrets and re-ran the CI workflow to re-provision the k3s pull secret. Documented token rotation as a recurring maintenance task. |
+| **YAML duplicate-key crash loop** | A duplicate key in a Kubernetes manifest (`env:` block) was silently accepted by `kubectl apply` but caused the pod to enter a crash loop at runtime. | Traced via pod logs and `kubectl describe`; fixed the manifest. Lesson: validate manifests before they reach the cluster (adding `yamllint` to CI is a planned follow-up). |
+| **GHCR token expiry / image pull failure** | The k3s image pull secret (`GHCR_READ_TOKEN`) expired, causing new pod deployments to fail with `ImagePullBackOff`. | Rotated the token in GitHub Secrets and re-ran the deploy workflow to re-provision the k3s pull secret. Documented token rotation as a recurring maintenance task. |
 | **Alloy config parse failure (crash loop)** | A commented-out line intended to disconnect Alloy from a removed Grafana Cloud sink used `#`, which is invalid comment syntax in Alloy's config language (`//` is required). Alloy entered a continuous crash loop on startup. | Corrected the syntax and used an explicit `forward_to = []` to clearly mark the pipeline as intentionally disconnected pending local Loki setup. |
 | **Deploy pipeline silently not syncing a config file** | `monitoring/alloy-config.alloy` was placed on the Pi manually during initial setup and was never wired into the `deploy.yml` sync steps — commits to this file in the repo had no effect on the running Pi, unlike `prometheus.yml`, which was correctly deploy-managed. | Traced by comparing the live file on the Pi against the repo post-merge. Added an explicit sync step for `alloy-config.alloy` to `deploy.yml`, matching the existing pattern used for `prometheus.yml`. |
 | **Grafana admin lockout (recurring)** | The `GF_SECURITY_ADMIN_PASSWORD`/`GRAFANA_ADMIN_PASSWORD` environment variable is only applied by Grafana on first container initialization; once its internal database exists, later env var changes have no effect, causing drift between the stored secret and the actual running password. | Reset via `docker exec -it grafana grafana cli admin reset-admin-password <password>` (note: newer Grafana images use `grafana cli` as two words, not the older `grafana-cli` binary), then re-synced the GitHub secret to match. |
 | **Argo CD admin login failure** | The Helm values used `argoAdminPassword` and `argoAdminPasswordMtime`, but chart 7.7.10 expects `argocdServerAdminPassword` and `argocdServerAdminPasswordMtime`; the invalid keys were ignored. A live reset also requires restarting the actual deployment, `argo-cd-argocd-server`. | Corrected the Helm keys, generated a bcrypt hash on the Pi, patched `argocd-secret`, restarted `argo-cd-argocd-server`, and recorded the recovery procedure in `docs/credentials.md`. |
+| **CI blocked by a transitive CVE** | Trivy's CRITICAL gate failed every PR because of a vulnerable `cross-spawn` version pulled in indirectly by another npm package. | Bumped the lockfile to a patched `cross-spawn`, moved the frontend image to `node:24-bookworm-slim`, and switched the build to `npm ci` so the lockfile is what gets installed. |
+| **Dependabot merges never deployed** | The auto-merge workflow merged with `GITHUB_TOKEN`. GitHub does not start other workflows from events made with that token, so `deploy.yml` never ran after Dependabot merges. | Enabled auto-merge with a fine-grained `GH_PAT`, stored as both an Actions and a Dependabot secret, so the merge counts as a normal push and triggers the deploy. |
+| **Leftover pre-k3s containers on the Pi** | Old docker-compose QR frontend/backend containers from before the k3s migration had `restart: unless-stopped` and kept running alongside the k3s pods, unnoticed. | Found while rotating the GHCR token, stopped and removed them, and confirmed the site was still served by k3s. Lesson: decommission old deployments fully, not just replace them. |
 
 ---
 
@@ -280,10 +287,10 @@ Real operational issues encountered and resolved — included here because they 
 |-----------|-------------|
 | **Frontend** | Next.js (React, TypeScript) |
 | **Backend** | FastAPI (Python) |
-| **Storage** | Backblaze B2 (S3-compatible) |
+| **Storage** | k3s PersistentVolume (QR images), Backblaze B2 (backups, Terraform state) |
 | **Orchestration** | Kubernetes (k3s) |
 | **Continuous Delivery** | Argo CD (GitOps) |
-| **CI/CD** | GitHub Actions (Self-Hosted ARM64 Runner) |
+| **CI/CD** | GitHub Actions (GitHub-hosted builds, self-hosted ARM64 Pi runner for deploys), Dependabot |
 | **Monitoring** | Grafana, Prometheus, Loki (fully self-hosted) |
 | **Log Shipping** | Grafana Alloy → local Loki |
 | **Alerting** | Grafana Alerting → Discord |
@@ -319,6 +326,7 @@ This project demonstrates:
 - Metrics and logs are fully self-hosted: Prometheus stores metrics locally, Loki (via Grafana Alloy) stores logs locally — no external cloud monitoring dependency.  
 - The GitHub Actions deploy pipeline runs entirely on the **self-hosted ARM64 Pi runner**.  
 - Terraform manages all DNS records for blainweb.com subdomains, with state stored in Backblaze B2.  
-- Trivy scans every image build for fixable CRITICAL CVEs — results visible in the GitHub Security tab.  
+- Trivy scans every image build for fixable CRITICAL CVEs and blocks the build if any are found.  
+- Dependabot updates are auto-merged and deployed without manual steps.  
 - Liveness and readiness probes active on all deployments; Kubernetes auto-restarts unhealthy pods and withholds traffic until they pass.  
 - Pi nodes run **Ubuntu Server (headless)** with SSH hardened to key-based auth only; password authentication disabled.

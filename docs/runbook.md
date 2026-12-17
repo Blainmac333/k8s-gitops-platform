@@ -161,16 +161,20 @@ kubectl top pods -n <namespace>
 
 **What it means:** Prometheus or kube-state-metrics has been unreachable for 2 minutes. Your other alerts may not be firing — you are effectively blind.
 
-**What to check:**
+Prometheus, Grafana, Loki and Alloy run as Docker containers on the Pi (`docker-compose.yml`), not in Kubernetes. kube-state-metrics runs in k3s and is scraped through NodePort `30090`.
+
+**What to check (on the Pi):**
 ```bash
-kubectl get pods -n monitoring
-kubectl logs -n monitoring deployment/prometheus
-kubectl logs -n monitoring deployment/kube-state-metrics
+docker ps --filter name=prometheus
+docker logs --tail 100 prometheus
+curl -s http://localhost:9090/-/ready
+kubectl get pods -A | grep kube-state-metrics
 ```
 
 **How to fix:**
-- If the pod is crashing, check logs for the root cause (config error, OOM, disk full)
-- If the pod is pending, check node resources — the Pi may be under pressure
+- If the Prometheus container is restarting, check `docker logs prometheus` for the root cause (config error, OOM, disk full)
+- If `prometheus.yml` is invalid, fix it in the repo; the deploy workflow syncs it to the Pi and reloads Prometheus
 - If Prometheus storage is full, the TSDB will refuse writes; clear old data or reduce retention in the Prometheus config
-- Restart if needed: `kubectl rollout restart deployment/prometheus -n monitoring`
+- Restart if needed: `docker restart prometheus`, then wait for `curl -s http://localhost:9090/-/ready` to succeed
+- If kube-state-metrics is down: `kubectl rollout restart deployment/kube-state-metrics -n kube-system`
 - After restoring, verify alert rules are evaluating again in Grafana → Alerting → Alert rules
