@@ -16,7 +16,7 @@ spec:
     spec:
       containers:
         - name: qr-frontend
-          image: ghcr.io/blainmac333/qr-frontend:be05ad8b1a638df3c683c357cc9edb0692f7aef5
+          image: ghcr.io/blainmac333/qr-frontend:dd7b926fd73e72f8613b7de3f5ca562c9891c2f7
           imagePullPolicy: Always
           ports:
             - containerPort: 3000
