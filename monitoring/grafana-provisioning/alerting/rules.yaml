@@ -777,6 +777,9 @@ groups:
               type: math
               expression: '$C > 50 && $C > 3 * $D'
 
+      # != "query=" skips Loki's own query log lines. Loki logs the text of
+      # every query it runs, and this rule's query contains the word "error",
+      # so without it the rule would count its own evaluations.
       - uid: container-error-log-spike
         title: Container Error Log Spike
         condition: E
@@ -784,7 +787,7 @@ groups:
         noDataState: OK
         annotations:
           summary: "Docker containers on the Pi are logging a spike in errors"
-          description: "{{ $values.C.Value | printf \"%.0f\" }} container log lines with error/panic/fatal in the last 15 minutes (a normal 15 minutes yesterday had about {{ $values.D.Value | printf \"%.0f\" }}). In Grafana Explore (Loki) run: {job=\"docker\"} |~ \"(?i)(error|panic|fatal)\""
+          description: "{{ $values.C.Value | printf \"%.0f\" }} container log lines with error/panic/fatal in the last 15 minutes (a normal 15 minutes yesterday had about {{ $values.D.Value | printf \"%.0f\" }}). In Grafana Explore (Loki) run: {job=\"docker\"} != \"query=\" |~ \"(?i)(error|panic|fatal)\""
         labels:
           severity: warning
         data:
@@ -794,7 +797,7 @@ groups:
               to: 0
             datasourceUid: loki
             model:
-              expr: 'sum(count_over_time({job="docker"} |~ `(?i)\b(level=error|error|panic|fatal)\b` [15m])) or vector(0)'
+              expr: 'sum(count_over_time({job="docker"} != "query=" |~ `(?i)\b(level=error|error|panic|fatal)\b` [15m])) or vector(0)'
               queryType: instant
           - refId: B
             relativeTimeRange:
@@ -802,7 +805,7 @@ groups:
               to: 0
             datasourceUid: loki
             model:
-              expr: '(sum(count_over_time({job="docker"} |~ `(?i)\b(level=error|error|panic|fatal)\b` [24h] offset 15m)) or vector(0)) / 96'
+              expr: '(sum(count_over_time({job="docker"} != "query=" |~ `(?i)\b(level=error|error|panic|fatal)\b` [24h] offset 15m)) or vector(0)) / 96'
               queryType: instant
           - refId: C
             datasourceUid: __expr__
