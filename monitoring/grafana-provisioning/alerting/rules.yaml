@@ -544,7 +544,7 @@ groups:
               to: 0
             datasourceUid: loki
             model:
-              expr: 'sum(count_over_time({job="journal", transport="kernel"} |~ `(?i)(mmc[0-9]+:.*(error|timeout)|nvme[0-9]*:? .*(timeout|reset|error|abort)|pcie bus error|aer:|i/o error|ext4-fs (error|warning)|soft lockup|hung_task|blocked for more than|self-detected stall|watchdog: bug)` [10m]))'
+              expr: 'sum(count_over_time({job="journal", transport="kernel"} |~ `(?i)(mmc[0-9]+:.*(error|timeout)|nvme[0-9]*:? .*(timeout|reset|error|abort)|pcie bus error|aer:.*error|i/o error|ext4-fs (error|warning)|soft lockup|hung_task|blocked for more than|self-detected stall|watchdog: bug)` [10m]))'
               queryType: instant
           - refId: B
             datasourceUid: __expr__
