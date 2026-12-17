@@ -1,6 +1,6 @@
 # Credential Management
 
-This document covers how admin credentials are managed for Grafana and Argo CD, how the GHCR image pull token is rotated, and how to reset them if needed.
+This document covers how admin credentials are managed for Grafana and Argo CD, how the GHCR image pull token is rotated, which secrets the pipeline uses for alerts and GitHub automation, and how to reset them if needed.
 
 ---
 
@@ -8,36 +8,29 @@ This document covers how admin credentials are managed for Grafana and Argo CD, 
 
 ### How credentials are set
 
-Grafana reads its admin username and password from environment variables injected via a `.env` file on the Pi. A safe template is committed to the repo at `grafana.env.example` — the actual file lives only on the Pi and is never committed.
+Grafana reads its admin username, password and the Discord webhook URL from environment variables in `~/apps/devops-qr/grafana.env` on the Pi. The file is never committed: the **Monitoring** workflow writes it on every run from the `GRAFANA_ADMIN_PASSWORD` and `DISCORD_WEBHOOK_URL` Actions secrets (mode `600`), then resets the admin password to match the secret. A template is committed at `grafana.env.example`.
 
 **File:** `grafana.env` (on Pi, not in git)
 ```
 GF_SECURITY_ADMIN_USER=admin
 GF_SECURITY_ADMIN_PASSWORD=your-password-here
 GF_SERVER_ROOT_URL=https://grafana.blainweb.com
+DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/...
 ```
 
-### Initial setup / recovery
+Because Grafana only applies `GF_SECURITY_ADMIN_PASSWORD` when its database is first created, the workflow's "Ensure Grafana admin password" step is what keeps the live password in line with the secret.
 
-1. SSH into the Pi.
-2. Copy the example file if `grafana.env` doesn't exist:
-   ```bash
-   cp grafana.env.example grafana.env
-   ```
-3. Edit it with your real password:
-   ```bash
-   nano grafana.env
-   ```
-4. Restart the Grafana container to apply:
-   ```bash
-   docker compose restart grafana
-   # or, if using docker run directly:
-   docker stop grafana && docker start grafana
-   ```
+### Changing the password or Discord webhook
 
-### Resetting the password
+1. Update the `GRAFANA_ADMIN_PASSWORD` or `DISCORD_WEBHOOK_URL` Actions secret.
+2. Run **Actions → Monitoring → Run workflow**.
+3. For the webhook, check it in Grafana: **Alerting → Contact points → Discord → Test**.
 
-If you need to change the password, update `grafana.env` on the Pi and restart Grafana as above. You can also reset it from the Grafana CLI without restarting:
+Editing `grafana.env` by hand on the Pi only lasts until the next Monitoring run.
+
+### Emergency reset on the Pi
+
+If you are locked out and can't run the workflow, reset it from the Grafana CLI, then update the Actions secret to the same value so the next run doesn't change it back:
 ```bash
 docker exec -it grafana grafana cli admin reset-admin-password NEW_PASSWORD
 ```
@@ -123,14 +116,14 @@ Common mistakes:
 
 ### How it works
 
-The QR images on GHCR are private, so k3s needs a pull secret. The deploy workflow's "Ensure GHCR pull secret exists" step rebuilds the `ghcr-creds` docker-registry secret in namespace `qr` from the `GHCR_READ_TOKEN` Actions secret on every deploy, and attaches it to the `default` service account.
+The QR images on GHCR are private, so k3s needs a pull secret. The **Platform** workflow's "Ensure GHCR pull secret exists" step rebuilds the `ghcr-creds` docker-registry secret in namespace `qr` from the `GHCR_READ_TOKEN` Actions secret, and attaches it to the `default` service account. Platform runs when `infra/**` changes, every Sunday at 04:00 UTC, and on demand.
 
 The token is a classic personal access token with only the `read:packages` scope. The current one expires around December 2027.
 
 ### Rotating the token
 
 1. Create a new classic token with only `read:packages`, and set a reminder before its expiry date.
-2. Update the `GHCR_READ_TOKEN` Actions secret. If you skip this, the next deploy puts the old token back.
+2. Update the `GHCR_READ_TOKEN` Actions secret. If you skip this, the next Platform run (at the latest on Sunday) puts the old token back.
 3. Update the live secret on the Pi so you don't have to wait for a deploy:
    ```bash
    read -rsp "GHCR token: " GHCR_TOKEN; echo
@@ -150,10 +143,36 @@ The token is a classic personal access token with only the `read:packages` scope
 
 ---
 
+## Pipeline tokens
+
+### `GH_PAT`
+
+A fine-grained personal access token (`gitops-pat`) scoped to this repo only, expiring 2027-12-17. It is stored as **both** an Actions secret and a Dependabot secret (Dependabot-triggered runs can only read Dependabot secrets).
+
+| Used by | Why it needs a PAT | Permission |
+|---|---|---|
+| `deploy.yml` gitops-update | Push the image-pin commit to `master` | Contents: read/write |
+| `dependabot-auto-merge.yml` | Merges made with `GITHUB_TOKEN` start no other workflows, so a deploy would never run | Contents + Pull requests: read/write |
+| `dependabot-rebase.yml` | Update behind Dependabot PRs; the update push must trigger `build-and-scan` | Contents + Pull requests: read/write |
+| `external-checks.yml` | Read whether the self-hosted runner is online | Administration: read |
+
+The token also has Workflows: read/write so it can push commits that touch workflow files.
+
+**Rotating:** create the new token with the same permissions, update the secret in **both** places (Settings → Secrets and variables → Actions, and → Dependabot), run **External checks** by hand to confirm, then delete the old token.
+
+### `HEALTHCHECKS_PING_KEY`
+
+The Healthchecks.io project ping key. `monitoring.yml` writes it to `/etc/default/hc-heartbeat` (root only) on the Pi for the heartbeat timer, and `external-checks.yml` uses it for the site and runner checks. To rotate, create a new ping key in Healthchecks.io (**Settings → API Access**), update the Actions secret, then run **Monitoring** and **External checks**. Setup is in the [runbook](runbook.md#outside-alerts-healthchecksio).
+
+---
+
 ## Summary
 
 | Service  | Credential storage         | Where to update               | Plaintext in git? |
 |----------|----------------------------|-------------------------------|-------------------|
-| Grafana  | `grafana.env` on Pi        | Edit file on Pi, restart      | No                |
+| Grafana  | `GRAFANA_ADMIN_PASSWORD` Actions secret → `grafana.env` on Pi | Actions secret, run Monitoring | No |
+| Discord webhook | `DISCORD_WEBHOOK_URL` Actions secret → `grafana.env` on Pi | Actions secret, run Monitoring | No |
 | Argo CD  | bcrypt hash in `helmchart.yaml` | PR to update the hash    | No (hash only)    |
 | GHCR pull | `GHCR_READ_TOKEN` Actions secret → `qr/ghcr-creds` | Actions secret + live secret | No |
+| GitHub automation | `GH_PAT` (Actions **and** Dependabot secret) | Both secret stores | No |
+| Healthchecks.io | `HEALTHCHECKS_PING_KEY` Actions secret → `/etc/default/hc-heartbeat` | Actions secret, run Monitoring | No |

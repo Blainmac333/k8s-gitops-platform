@@ -1,6 +1,6 @@
 # Alerting Runbook
 
-This document covers all 9 Grafana alerts. For each: what it means, what to check, and how to fix it.
+This document covers all 9 Grafana alerts, the outside alerts from Healthchecks.io, and common pipeline failures. For each: what it means, what to check, and how to fix it.
 
 ---
 
@@ -173,7 +173,7 @@ kubectl get pods -A | grep kube-state-metrics
 
 **How to fix:**
 - If the Prometheus container is restarting, check `docker logs prometheus` for the root cause (config error, OOM, disk full)
-- If `prometheus.yml` is invalid, fix it in the repo; the deploy workflow syncs it to the Pi and reloads Prometheus
+- If `prometheus.yml` is invalid, fix it in the repo. The **Monitoring** workflow syncs it to the Pi, checks it with `promtool` (the run fails here if it's invalid) and hot-reloads Prometheus with `/-/reload`
 - If Prometheus storage is full, the TSDB will refuse writes; clear old data or reduce retention in the Prometheus config
 - Restart if needed: `docker restart prometheus`, then wait for `curl -s http://localhost:9090/-/ready` to succeed
 - If kube-state-metrics is down: `kubectl rollout restart deployment/kube-state-metrics -n kube-system`
@@ -226,3 +226,39 @@ GitHub shows the self-hosted runner as offline, so deploys and Pi workflows will
 - If `pi-heartbeat` is also down, fix the Pi first.
 - On the Pi: `sudo systemctl status 'actions.runner.*'` and restart it with `sudo systemctl restart 'actions.runner.*'`.
 - If the alert text says "Could not read runner status", `GH_PAT` is missing **Administration: read** or has expired (setup step 6).
+
+---
+
+## Pipeline failures
+
+Which workflow does what is in the README's [workflow table](../README.md#workflow-overview).
+
+### Deploy fails at "Wait for Argo CD to deploy this commit's images"
+
+The new images were pushed and pinned in `k8s/`, but within 5 minutes Argo CD did not show the new SHA on both Deployments, or the pods did not become ready.
+
+```bash
+kubectl -n argocd get application qr-app -o jsonpath='{.status.sync.status} {.status.health.status} {.status.sync.revision}{"\n"}'
+kubectl -n qr get deploy -o wide
+kubectl -n qr get pods
+kubectl -n qr describe pod <pod-name>     # ImagePullBackOff? crash loop?
+```
+
+- `ImagePullBackOff`: the GHCR pull token has expired or is wrong. See [credentials.md](credentials.md#ghcr-image-pull-token).
+- Argo stuck `OutOfSync` or `Unknown`: open [argocd.blainweb.com](https://argocd.blainweb.com) and check the app's sync error.
+- Pods crash looping: see [Pod Crash Looping](#1-pod-crash-looping).
+
+### Deploy fails at the smoke test
+
+Argo CD rolled out the new release, but `POST /api/generate-qr` through Caddy → Traefik → k3s did not return a working QR image. Check `kubectl -n qr logs deploy/qr-backend` and `docker logs qr-proxy`. To roll back, revert the PR on GitHub: the revert deploys the previous code the same way.
+
+### Deploy or a Pi workflow stays "Queued"
+
+The Pi runner is offline. See [`pi-runner` is down](#pi-runner-is-down).
+
+### Dependabot PRs aren't merging
+
+- Check **Actions → Dependabot rebase queue**. It updates one behind PR at a time, so a batch of four takes about half an hour.
+- A PR with a failing `build-and-scan` (for example a new CRITICAL CVE) stays open: the queue skips it until it's fixed.
+- Run the queue by hand with **Run workflow** if it seems stuck; it also runs hourly.
+- Never put the skip-CI marker (`skip ci` in square brackets) in a commit or squash message: it also skips the required `build-and-scan` check, so the PR can never merge.
