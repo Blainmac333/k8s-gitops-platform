@@ -331,11 +331,28 @@ jobs:
           grep -En "job_name:[[:space:]]*['\"]?cadvisor-k8s['\"]?" "$HOST_FILE" \
             || { echo "❌ cadvisor-k8s job missing in host file"; exit 1; }
 
-          PROM=$(docker ps --format '{{.Names}}' | grep -i prometheus | head -n1)
+          PROM=$(docker ps --format '{{.Names}}' | grep -i prometheus | head -n1 || true)
+          [ -n "$PROM" ] || { echo "❌ no running Prometheus container found"; exit 1; }
 
           echo "→ Restart Prometheus to pick up new config (hot-reload fails after git replaces file inode)"
           docker restart "$PROM"
-          sleep 10
+
+          # Poll the readiness endpoint instead of a fixed sleep (up to 60s)
+          READY_TIMEOUT=60
+          ready=false
+          for i in $(seq 1 "$READY_TIMEOUT"); do
+            if docker exec "$PROM" wget -qO- 'http://localhost:9090/-/ready' >/dev/null 2>&1; then
+              echo "✅ Prometheus ready after ${i}s"
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then
+            echo "❌ Prometheus not ready after ${READY_TIMEOUT}s"
+            docker logs --tail 50 "$PROM" || true
+            exit 1
+          fi
 
           echo "---- container prometheus.yml grep ----"
           docker exec "$PROM" sh -lc "grep -En \"job_name:[[:space:]]*['\\\"]?velero['\\\"]?\" /etc/prometheus/prometheus.yml || echo '❌ velero job not found inside container'"
