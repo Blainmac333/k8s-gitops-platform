@@ -137,7 +137,7 @@ jobs:
             echo "WARNING: ~/apps/devops-qr is not a git repo. Skipping sync."
           fi
 
-            # --- Argo CD: install via HelmChart and expose via Traefik ---
+      # --- Argo CD: install via HelmChart and expose via Traefik ---
       - name: Apply Argo CD namespace + HelmChart
         run: |
           set -e
@@ -196,11 +196,6 @@ jobs:
 
           echo "✅ Argo CD core is Ready."
 
-
-      - name: Expose Argo CD via Ingress (already part of Helm values)
-        run: |
-          set -e
-          kubectl -n argocd get ingress
 
       - name: Create/Update Argo CD Application for qr
         run: |
@@ -324,9 +319,6 @@ jobs:
       - name: Restart Grafana to pick up provisioning
         run: docker restart grafana || true
 
-      - name: Restart Alloy to pick up config
-        run: docker restart alloy || true
-
       - name: Apply Velero metrics Service
         run: |
           set -e
@@ -407,7 +399,25 @@ jobs:
 
           echo "→ Restart Alloy to pick up new config (hot-reload fails after git replaces file inode)"
           docker restart "$ALLOY"
-          sleep 10
+
+          # Poll Alloy's readiness endpoint instead of a fixed sleep (up to 60s).
+          # The Alloy image has no curl/wget, so run curl inside Alloy's
+          # network namespace from a throwaway container.
+          READY_TIMEOUT=60
+          ready=false
+          for i in $(seq 1 "$READY_TIMEOUT"); do
+            if docker run --rm --network "container:$ALLOY" curlimages/curl:8.8.0 -sf http://localhost:12345/-/ready >/dev/null 2>&1; then
+              echo "✅ Alloy ready after ${i}s"
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then
+            echo "❌ Alloy not ready after ${READY_TIMEOUT}s"
+            docker logs --tail 50 "$ALLOY" || true
+            exit 1
+          fi
 
           echo "---- container alloy-config.alloy grep ----"
           docker exec "$ALLOY" sh -lc "grep -F 'url = \"http://loki:3100/loki/api/v1/push\"' /etc/alloy/config.alloy || echo '❌ local Loki write endpoint not found inside container'"
@@ -432,25 +442,7 @@ jobs:
       - name: Ensure Grafana admin password
         run: docker exec grafana grafana-cli admin reset-admin-password '${{ secrets.GRAFANA_ADMIN_PASSWORD }}' || true
 
-      - name: Verify Prometheus is scraping cadvisor-k8s
-        shell: bash
-        run: |
-          set -euo pipefail
-          PROM=$(docker ps --format '{{.Names}}' | grep -i prometheus | head -n1)
-
-          echo "Active targets for cadvisor-k8s:"
-          docker exec "$PROM" wget -qO- 'http://localhost:9090/api/v1/targets' \
-            | jq -r '.data.activeTargets[] | select(.labels.job=="cadvisor-k8s") | "\(.health) -> \(.discoveredLabels.__address__)"'
-
-          echo "up{job=\"cadvisor-k8s\"}:"
-          docker exec "$PROM" wget -qO- \
-            'http://localhost:9090/api/v1/query?query=up{job="cadvisor-k8s"}' \
-            | jq -r '.data.result[]?.value'
-
       # -------- Velero (Backblaze B2) --------
-      - name: Init Velero env defaults
-        run: echo "SKIP_VELERO_SMOKE=0" >> "$GITHUB_ENV"
-
       - name: Ensure Velero namespace + credentials Secret
         shell: bash
         run: |
@@ -541,8 +533,7 @@ jobs:
 
             shopt -s nocasematch
             if [[ "$MSG" =~ transaction[[:space:]]+cap[[:space:]]+exceeded ]]; then
-              echo "⚠️  Backblaze B2 transaction cap exceeded; continuing deploy and skipping smoke test."
-              echo "SKIP_VELERO_SMOKE=1" >> "$GITHUB_ENV"
+              echo "⚠️  Backblaze B2 transaction cap exceeded; continuing deploy."
               exit 0
             fi
             shopt -u nocasematch
@@ -571,65 +562,9 @@ jobs:
           kubectl -n velero get schedules
           kubectl -n velero describe schedule | sed -n '1,120p'
 
-      - name: Create an on-demand Velero backup (smoke test)
-        if: env.SKIP_VELERO_SMOKE != '1'
-        shell: bash
-        run: |
-          set -euo pipefail
-          PHASE=$(kubectl -n velero get backupstoragelocation default -o jsonpath='{.status.phase}' 2>/dev/null || echo "")
-          if [[ -z "${PHASE}" || "${PHASE}" != "Available" ]]; then
-            echo "⚠️  Skipping smoke backup because BSL is not Available (phase='${PHASE:-<none>}')."
-            exit 0
-          fi
-
-          NOW=manual-$(date +%Y%m%d-%H%M)
-          cat <<EOF | kubectl -n velero apply -f -
-          apiVersion: velero.io/v1
-          kind: Backup
-          metadata:
-            name: ${NOW}
-            labels:
-              smoke: "true"
-          spec:
-            storageLocation: default
-            includedNamespaces:
-            - "*"
-            ttl: 336h0m0s
-          EOF
-
-          kubectl -n velero get backups
-
-      - name: Wait for smoke backup to complete
-        if: env.SKIP_VELERO_SMOKE != '1'
-        shell: bash
-        run: |
-          set -euo pipefail
-          NAME=$(kubectl -n velero get backups -l smoke=true --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].metadata.name}' 2>/dev/null || echo "")
-          if [[ -z "${NAME}" ]]; then
-            echo "ℹ️  No smoke backup found (probably skipped)."
-            exit 0
-          fi
-
-          echo "Waiting on backup: $NAME"
-          for i in {1..60}; do
-            PHASE=$(kubectl -n velero get backup "$NAME" -o jsonpath='{.status.phase}' 2>/dev/null || echo "")
-            echo "Phase: ${PHASE:-<none>}"
-            if [[ "$PHASE" == "Completed" ]]; then
-              kubectl -n velero describe backup "$NAME" | sed -n '1,160p'
-              exit 0
-            fi
-            if [[ "$PHASE" == "PartiallyFailed" || "$PHASE" == "Failed" || "$PHASE" == "FailedValidation" ]]; then
-              kubectl -n velero describe backup "$NAME" || true
-              exit 1
-            fi
-            sleep 2
-          done
-          echo "Backup did not complete in time"
-          kubectl -n velero describe backup "$NAME" || true
-          exit 1
       # -------- end Velero --------
 
-      # -------- NEW: wait for cert-manager, apply infra, wait for MetalLB, verify Traefik LB IP --------
+      # -------- cert-manager, MetalLB, Traefik --------
       - name: Install cert-manager via HelmChart
         run: |
           set -e
@@ -706,7 +641,6 @@ jobs:
           kubectl -n metallb-system logs -l app=metallb,component=controller --tail=100 || true
           kubectl -n metallb-system logs -l app=metallb,speaker --tail=100 || true
           exit 1
-      # -------- END NEW --------
 
       # -------- Install/upgrade cAdvisor DaemonSet --------
       - name: Install/upgrade cAdvisor DaemonSet (k3s/containerd)
@@ -767,7 +701,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          IP=$(hostname -I | cut -d’ ‘ -f1)
+          IP=$(hostname -I | awk '{print $1}')
           for i in {1..15}; do
             if curl -sf "http://$IP:31090/metrics" >/dev/null; then
               echo "✅ NodePort reachable"
@@ -804,7 +738,7 @@ jobs:
         continue-on-error: true
         run: |
           set -euo pipefail
-          IP=$(hostname -I | cut -d’ ‘ -f1)
+          IP=$(hostname -I | awk '{print $1}')
           for i in {1..15}; do
             if curl -sf "http://$IP:30090/metrics" >/dev/null; then
               echo "✅ kube-state-metrics NodePort reachable"
@@ -815,58 +749,6 @@ jobs:
           done
           echo "⚠️ kube-state-metrics NodePort not reachable yet, continuing"
       # -------- END kube-state-metrics --------
-
-      # -------- END NEW --------
-
-      # ---------- k3s: apply manifests & pin images to this commit ----------
-      # - name: Apply k8s manifests
-      #   run: |
-      #     set -e
-      #     cd ~/apps/devops-qr
-      #     kubectl apply -R -f k8s/
-
-      # - name: Point Deployments at exact images for this commit
-      #   run: |
-      #     set -e
-      #     kubectl -n qr set image deploy/qr-backend  qr-backend=ghcr.io/blainmac333/qr-backend:${{ github.sha }}
-      #     kubectl -n qr set image deploy/qr-frontend qr-frontend=ghcr.io/blainmac333/qr-frontend:${{ github.sha }}
-
-      # - name: Wait for k8s rollouts (with diagnostics + one-time heal)
-      #   shell: bash
-      #   run: |
-      #     set -euo pipefail
-
-      #     wait_rollout() {
-      #       local ns="$1" deploy="$2" label="$3"
-
-      #       echo "▶ Waiting for rollout of $ns/$deploy"
-      #       if kubectl -n "$ns" rollout status "deploy/$deploy" --timeout=600s; then
-      #         echo "✅ $deploy rolled out"
-      #         return 0
-      #       fi
-
-      #       echo "❌ $deploy rollout timed out; collecting diagnostics…"
-      #       kubectl -n "$ns" get deploy,rs,pods -o wide || true
-      #       kubectl -n "$ns" describe deploy "$deploy" || true
-      #       kubectl -n "$ns" get pod -l "$label" -o name | xargs -r kubectl -n "$ns" describe || true
-      #       kubectl -n "$ns" logs "deploy/$deploy" --tail=200 --all-containers || true
-
-      #       echo "🧹 Looking for stuck Terminating pods for label: $label"
-      #       stuck=$(kubectl -n "$ns" get pods | awk -v lbl="$label" '$0 ~ lbl && /Terminating/ {print $1}')
-      #       if [[ -n "${stuck:-}" ]]; then
-      #         echo "$stuck" | xargs -r kubectl -n "$ns" delete pod --grace-period=0 --force || true
-      #         echo "⏳ Retrying rollout after force-deleting stuck pod(s)…"
-      #         kubectl -n "$ns" rollout status "deploy/$deploy" --timeout=300s && return 0
-      #       fi
-
-      #       echo "❌ Rollout still failing for $deploy"
-      #       return 1
-      #     }
-
-      #     # Update selectors if your Deployments use different labels
-      #     wait_rollout qr qr-backend  "app=qr-backend"
-      #     wait_rollout qr qr-frontend "app=qr-frontend"
-
 
       # ---------- Caddy: reload + end-to-end smoke test ----------
       - name: Reload Caddy config

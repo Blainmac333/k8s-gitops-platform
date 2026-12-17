@@ -15,7 +15,7 @@ services:
 
   # ---------- Monitoring stack ----------
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     container_name: prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -32,7 +32,7 @@ services:
     restart: unless-stopped
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.4.0
     container_name: grafana
     env_file:
       - ./grafana.env
@@ -46,7 +46,7 @@ services:
     restart: unless-stopped
 
   node-exporter:
-    image: prom/node-exporter:latest
+    image: prom/node-exporter:v1.13.1
     container_name: node-exporter
     pid: host
     command:
@@ -75,7 +75,7 @@ services:
     restart: unless-stopped
 
   loki:
-    image: grafana/loki:latest
+    image: grafana/loki:3.7.11
     container_name: loki
     restart: unless-stopped
     ports:
@@ -85,7 +85,7 @@ services:
     command: -config.file=/etc/loki/local-config.yaml
 
   alloy:
-    image: grafana/alloy:latest
+    image: grafana/alloy:v1.23.0
     container_name: alloy
     user: "0:0"
     command:
