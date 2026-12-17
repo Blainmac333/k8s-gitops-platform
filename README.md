@@ -261,7 +261,7 @@ Alert rules are provisioned from `monitoring/grafana-provisioning/alerting/rules
 | **Pi CPU Temperature High** | CPU > 75°C for 5 minutes | Warning |
 | **Pi Kernel OOM Kill** | Kernel OOM killer ran in the last 10 minutes | Warning |
 | **Pi Swap Usage High** | Swap > 50% for 10 minutes | Warning |
-| **Pi Kernel Errors In Logs** | Kernel logged SD card, filesystem or hang errors (Loki query) | Critical |
+| **Pi Kernel Errors In Logs** | Kernel logged disk (NVMe/SD), PCIe, filesystem or hang errors (Loki query) | Critical |
 
 Alerts are delivered via **Discord** webhook. `contactpoints.yaml` reads the URL as `$DISCORD_WEBHOOK_URL` from `grafana.env`, so the secret is never written into a tracked file. The Velero alert targets only the `schedule="daily-backup"` production metric and has a 5-minute grace period to avoid false positives from transient scrape gaps.
 
