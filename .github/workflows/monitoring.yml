@@ -88,7 +88,7 @@ jobs:
       - name: Restart Grafana to pick up provisioning
         run: docker restart grafana || true
 
-      - name: Ensure Prometheus picked up prometheus.yml (reload + sanity)
+      - name: Ensure Prometheus picked up prometheus.yml (hot-reload + sanity)
         shell: bash
         run: |
           set -euo pipefail
@@ -104,10 +104,10 @@ jobs:
           PROM=$(docker ps --format '{{.Names}}' | grep -i prometheus | head -n1 || true)
           [ -n "$PROM" ] || { echo "❌ no running Prometheus container found"; exit 1; }
 
-          echo "→ Restart Prometheus to pick up new config (hot-reload fails after git replaces file inode)"
-          docker restart "$PROM"
-
-          # Poll the readiness endpoint instead of a fixed sleep (up to 60s)
+          # docker-compose.yml mounts the whole monitoring/ folder, so the
+          # container already sees the new prometheus.yml. Wait until it's
+          # ready (it may have just been recreated by `compose up`), check the
+          # config, then hot-reload it. No restart, so no scrape gap.
           READY_TIMEOUT=60
           ready=false
           for i in $(seq 1 "$READY_TIMEOUT"); do
@@ -123,6 +123,22 @@ jobs:
             docker logs --tail 50 "$PROM" || true
             exit 1
           fi
+
+          echo "→ Validate config with promtool"
+          docker exec "$PROM" promtool check config /etc/prometheus/prometheus.yml
+
+          # Needs --web.enable-lifecycle (set in docker-compose.yml).
+          echo "→ Hot-reload Prometheus config"
+          docker exec "$PROM" wget -qO- --post-data='' 'http://localhost:9090/-/reload'
+
+          RELOAD_OK=$(docker exec "$PROM" wget -qO- 'http://localhost:9090/api/v1/query?query=prometheus_config_last_reload_successful' \
+            | jq -r '.data.result[0].value[1]')
+          if [ "$RELOAD_OK" != "1" ]; then
+            echo "❌ Prometheus reports the last config reload failed"
+            docker logs --tail 50 "$PROM" || true
+            exit 1
+          fi
+          echo "✅ Prometheus config reloaded"
 
           echo "---- container prometheus.yml grep ----"
           docker exec "$PROM" sh -lc "grep -En \"job_name:[[:space:]]*['\\\"]?velero['\\\"]?\" /etc/prometheus/prometheus.yml || echo '❌ velero job not found inside container'"
