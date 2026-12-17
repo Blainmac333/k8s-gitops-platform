@@ -26,8 +26,12 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./monitoring/secrets:/etc/prometheus/secrets:ro
+      # Mount the whole folder, not just prometheus.yml. git replaces the file
+      # (new inode) on every update, and a single-file bind mount keeps showing
+      # the old file. A folder mount always shows the current files, so
+      # monitoring.yml can hot-reload with POST /-/reload instead of a restart.
+      # monitoring/secrets (untracked) is inside it, at /etc/prometheus/secrets.
+      - ./monitoring:/etc/prometheus:ro
       - prom-data:/prometheus
     restart: unless-stopped
 
