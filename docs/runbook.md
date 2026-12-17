@@ -233,11 +233,11 @@ kubectl get pods -A | grep kube-state-metrics
 
 ## 15. Pi Kernel Errors In Logs
 
-**What it means:** The kernel logged lines that look like SD card errors (`mmc0: ... error`), filesystem errors (`EXT4-fs error`, `I/O error`) or hangs (`blocked for more than 120 seconds`, `soft lockup`). A failing SD card is a top cause of Pi freezes.
+**What it means:** The kernel logged lines that look like disk errors (`nvme0: ... timeout`, `nvme0: ... reset`, PCIe `AER:` errors, or SD card `mmc0: ... error`), filesystem errors (`EXT4-fs error`, `I/O error`) or hangs (`blocked for more than 120 seconds`, `soft lockup`). A failing disk, or an NVMe SSD that doesn't get enough power, is a top cause of Pi freezes.
 
 **What to check:** Grafana → Explore → Loki: `{job="journal", transport="kernel"}`, or on the Pi `journalctl -k -p warning --since "1 hour ago"`.
 
-**How to fix:** Back up now (Velero covers the cluster, but not the monitoring data). If the errors repeat, replace the SD card, ideally with a good A2-rated card or an SSD over USB.
+**How to fix:** Back up now (Velero covers the cluster, but not the monitoring data). For NVMe on a Pi 5: use the official 5V 5A (27W) power supply, reseat the PCIe ribbon cable, and if `dtparam=pciex1_gen=3` is in `/boot/firmware/config.txt`, remove it (Gen 3 is not officially supported). If the errors repeat, replace the disk.
 
 ---
 

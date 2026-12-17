@@ -14,10 +14,10 @@ The goal is to find **why** before the evidence is gone.
 - **Alloy copies the journal into Loki** while the Pi is running, so you can also
   search it in Grafana, with labels like `transport="kernel"` and `priority="err"`.
 - **Alerts warn about the usual causes before a crash:** under-voltage, high CPU
-  temperature, out-of-memory kills, heavy swap use and SD card errors (Discord).
+  temperature, out-of-memory kills, heavy swap use and disk errors (Discord).
 
 What it can't catch: if the kernel freezes completely, the last few seconds may
-never reach the SD card. That's why the photo in step 1 matters.
+never reach the disk. That's why the photo in step 1 matters.
 
 ## 1. Before you reboot
 
@@ -55,8 +55,8 @@ vcgencmd get_throttled
 #   0x80000 / 0x80008  = got hot enough to throttle
 vcgencmd measure_temp
 
-# SD card / filesystem trouble in the crashed boot
-journalctl -b -1 -k --no-pager | grep -Ei 'mmc|i/o error|ext4|blocked for more than|lockup|stall'
+# Disk (NVMe SSD or SD card), PCIe or filesystem trouble in the crashed boot
+journalctl -b -1 -k --no-pager | grep -Ei 'nvme|pcie|aer|mmc|i/o error|ext4|blocked for more than|lockup|stall'
 
 # Out-of-memory kills in the crashed boot
 journalctl -b -1 -k --no-pager | grep -Ei 'out of memory|oom'
@@ -79,7 +79,7 @@ Open Grafana → **Explore**.
 | Kernel messages | `{job="journal", transport="kernel"}` |
 | All errors and warnings | `{job="journal", priority=~"emerg\|alert\|crit\|err\|warning"}` |
 | One service | `{job="journal", unit="k3s.service"}` (or `docker.service`) |
-| SD card / hang errors | `{job="journal", transport="kernel"} \|~ "(?i)mmc\|i/o error\|ext4\|blocked for more than\|lockup"` |
+| Disk / hang errors | `{job="journal", transport="kernel"} \|~ "(?i)nvme\|pcie\|mmc\|i/o error\|ext4\|blocked for more than\|lockup"` |
 
 Loki only has what Alloy sent before the crash, so the final seconds may be
 missing here even when `journalctl -b -1` has them.

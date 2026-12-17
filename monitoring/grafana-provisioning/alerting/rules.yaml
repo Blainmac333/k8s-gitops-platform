@@ -334,7 +334,7 @@ groups:
                     params: [1]
 
   # Rules that catch the usual reasons a Raspberry Pi crashes or freezes:
-  # weak power supply, overheating, running out of memory, and SD card errors.
+  # weak power supply, overheating, running out of memory, and disk (NVMe SSD or SD card) errors.
   # What to do for each: docs/runbook.md and docs/pi-crash-checklist.md.
   - orgId: 1
     name: pi-host
@@ -534,7 +534,7 @@ groups:
         noDataState: OK
         annotations:
           summary: "The Pi kernel logged disk, filesystem or hang errors"
-          description: "{{ $values.B.Value | printf \"%.0f\" }} kernel log line(s) in the last 10 minutes look like SD card, filesystem or hang errors. In Grafana Explore (Loki) run: {job=\"journal\", transport=\"kernel\"}"
+          description: "{{ $values.B.Value | printf \"%.0f\" }} kernel log line(s) in the last 10 minutes look like disk (NVMe/SD), PCIe, filesystem or hang errors. In Grafana Explore (Loki) run: {job=\"journal\", transport=\"kernel\"}"
         labels:
           severity: critical
         data:
@@ -544,7 +544,7 @@ groups:
               to: 0
             datasourceUid: loki
             model:
-              expr: 'sum(count_over_time({job="journal", transport="kernel"} |~ `(?i)(mmc[0-9]+:.*(error|timeout)|i/o error|ext4-fs (error|warning)|soft lockup|hung_task|blocked for more than|self-detected stall|watchdog: bug)` [10m]))'
+              expr: 'sum(count_over_time({job="journal", transport="kernel"} |~ `(?i)(mmc[0-9]+:.*(error|timeout)|nvme[0-9]*:? .*(timeout|reset|error|abort)|pcie bus error|aer:|i/o error|ext4-fs (error|warning)|soft lockup|hung_task|blocked for more than|self-detected stall|watchdog: bug)` [10m]))'
               queryType: instant
           - refId: B
             datasourceUid: __expr__
