@@ -1,6 +1,6 @@
 # Alerting Runbook
 
-This document covers all 15 Grafana alerts, the outside alerts from Healthchecks.io, and common pipeline failures. For each: what it means, what to check, and how to fix it.
+This document covers all 21 Grafana alerts, the outside alerts from Healthchecks.io, and common pipeline failures. For each: what it means, what to check, and how to fix it.
 
 ---
 
@@ -114,7 +114,7 @@ kubectl get pods -n velero
 **How to fix:**
 - Check backup logs for storage errors (S3/Backblaze connectivity, credentials)
 - Verify the Velero pod is running: `kubectl get pods -n velero`
-- Check that the GitHub Actions backup workflow ran: look at Actions → Velero schedule
+- The daily backup is a Velero `Schedule` inside the cluster (`infra/velero/schedule-daily.yaml`, 03:00 UTC), not a GitHub Actions job: check it with `velero schedule get`
 - If credentials expired, update the Backblaze secret in the cluster and re-run the workflow manually
 - Trigger a manual backup to test: `velero backup create manual-test --include-namespaces default`
 
@@ -238,6 +238,77 @@ kubectl get pods -A | grep kube-state-metrics
 **What to check:** Grafana → Explore → Loki: `{job="journal", transport="kernel"}`, or on the Pi `journalctl -k -p warning --since "1 hour ago"`.
 
 **How to fix:** Back up now (Velero covers the cluster, but not the monitoring data). For NVMe on a Pi 5: use the official 5V 5A (27W) power supply, reseat the PCIe ribbon cable, and if `dtparam=pciex1_gen=3` is in `/boot/firmware/config.txt`, remove it (Gen 3 is not officially supported). If the errors repeat, replace the disk.
+
+---
+
+## 16. Velero Backup Failed
+
+**What it means:** A `daily-backup` run ended as `Failed` or `PartiallyFailed` in the last 26 hours. Unlike **Velero Backup Not Completing**, this fires as soon as a run fails, not a day later. It repeats once a day, not every 4 hours.
+
+**What to check:**
+```bash
+velero backup get                       # find the failed one
+velero backup describe <name> --details
+velero backup logs <name> | grep -iE "error|fail"
+```
+
+**How to fix:** Usually Backblaze B2 (expired key, cap reached, network) or a volume the node agent couldn't read. Fix the cause, then run one by hand: `velero backup create --from-schedule daily-backup`.
+
+---
+
+## 17. No Deploy In 7 Days
+
+**What it means:** The newest qr app rollout in the cluster is over 7 days old. Every merge to `master` pins new image tags, so this means nothing was merged, or the pipeline is stuck somewhere: the Pi runner is offline, the deploy workflow is failing, or Argo CD isn't syncing. Dependabot merges at least weekly, so 7 quiet days is unusual. It repeats once a day.
+
+**What to check:** GitHub → Actions → *Build, Push, and Deploy to Pi* (last run and its result), Settings → Actions → Runners (is the Pi runner online?), and Argo CD → `qr-app` (Synced and Healthy?).
+
+**How to fix:** See **Pipeline failures** below and `/mnt/project-files/deploys/deploy-recovery-checklist.md`. If nothing needed deploying, the alert clears on the next merge.
+
+---
+
+## 18. Pi Disk Almost Full
+
+**What it means:** The root disk is above 90% full (the 80% alert is the early warning). At about 95% k3s starts evicting pods, and Prometheus and Loki can stop writing.
+
+**What to check:**
+```bash
+df -h /
+sudo du -xh / --max-depth=2 | sort -h | tail -20
+docker system df
+sudo journalctl --disk-usage
+```
+
+**How to fix:** Same as **Node Disk Usage High**. Loki and Prometheus data live in Docker volumes under `/var/lib/docker/volumes`.
+
+---
+
+## 19. Pi Disk Will Fill Within 24h
+
+**What it means:** For an hour, the trend of the last 6 hours says free space on `/` reaches zero within a day. Something is writing fast: a runaway log, a crash-looping container dumping output, or images piling up.
+
+**What to check:** Run the commands from **Pi Disk Almost Full** twice, a few minutes apart, to see which folder grows. `docker ps -s` shows container sizes.
+
+**How to fix:** Stop or fix whatever is writing, then clear the space. If it was container logs, Docker log rotation (on the todo list) stops it happening again.
+
+---
+
+## 20. Pi Error Log Spike
+
+**What it means:** The systemd journal (host services, k3s, kernel) logged over 50 error-level lines in 15 minutes, and that is at least 3x a normal 15 minutes from the day before. A steady background of errors does not fire it, only a jump.
+
+**What to check:** Grafana → Explore → Loki: `{job="journal", priority=~"emerg|alert|crit|err"}`, then `sum by (unit) (count_over_time({job="journal", priority=~"emerg|alert|crit|err"}[15m]))` to see which service. On the Pi: `journalctl -p err --since "30 min ago"`.
+
+**How to fix:** Depends on the service. Kernel lines also trigger **Pi Kernel Errors In Logs**, which says more.
+
+---
+
+## 21. Container Error Log Spike
+
+**What it means:** Docker containers (Grafana, Prometheus, Loki, Alloy, Caddy, ...) logged over 50 lines containing `error`, `panic` or `fatal` in 15 minutes, at least 3x a normal 15 minutes from the day before.
+
+**What to check:** Grafana → Explore → Loki: `{job="docker"} |~ "(?i)(error|panic|fatal)"`. Logs aren't labelled per container yet, so open a line to see its `filename`, then match the id with `docker ps --no-trunc`. On the Pi, `docker logs --since 30m <name>` for the likely one.
+
+**How to fix:** Depends on the container. A restart loop (`docker ps` shows "Restarting") is the most common cause.
 
 ---
 

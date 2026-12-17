@@ -561,3 +561,263 @@ groups:
                 - evaluator:
                     type: gt
                     params: [0]
+
+  # "Pi is sick" alerts: slower problems that don't crash the Pi but mean
+  # something needs attention soon (backups failing, deploys stopped, disk
+  # filling up, lots of errors in the logs). Rules with the label
+  # notify: daily repeat once a day instead of every 4h (policies.yaml).
+  # What to do for each: docs/runbook.md.
+  - orgId: 1
+    name: pi-sick
+    folder: Alerts
+    interval: 1m
+    rules:
+
+      - uid: velero-backup-failed
+        title: Velero Backup Failed
+        condition: C
+        for: 0m
+        noDataState: OK
+        annotations:
+          summary: "A Velero daily backup failed or only partly worked"
+          description: "{{ $values.B.Value | printf \"%.0f\" }} daily-backup run(s) failed or partly failed in the last 26 hours. On the Pi: velero backup get, then velero backup logs <name>."
+        labels:
+          severity: critical
+          notify: daily
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: '(sum(increase(velero_backup_failure_total{schedule="daily-backup"}[26h])) or vector(0)) + (sum(increase(velero_backup_partial_failure_total{schedule="daily-backup"}[26h])) or vector(0))'
+              instant: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0.5]
+
+      # Every deploy pins new image tags, so Kubernetes makes a new ReplicaSet
+      # in the qr namespace. The newest one's age = time since the last deploy
+      # that actually reached the cluster (pipeline, Pi runner and Argo CD all
+      # working). Dependabot merges at least weekly, so 7 days means stuck.
+      - uid: deploy-stale
+        title: No Deploy In 7 Days
+        condition: C
+        for: 0m
+        noDataState: OK
+        annotations:
+          summary: "Nothing has been deployed to the Pi for {{ $values.B.Value | printf \"%.1f\" }} days"
+          description: "The newest qr app rollout is over 7 days old. Either nothing was merged, or the deploy pipeline is stuck (Pi runner offline, deploy workflow failing, or Argo CD not syncing). Check GitHub Actions → Build, Push, and Deploy to Pi, and Argo CD's qr-app."
+        labels:
+          severity: warning
+          notify: daily
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: '(time() - max(kube_replicaset_created{namespace="qr"})) / 86400'
+              instant: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [7]
+
+      - uid: pi-disk-almost-full
+        title: Pi Disk Almost Full
+        condition: C
+        for: 5m
+        noDataState: OK
+        annotations:
+          summary: "The Pi's disk is above 90% full"
+          description: "The root disk is {{ $values.B.Value | printf \"%.1f\" }}% full. At 95%+ k3s starts evicting pods and Prometheus/Loki can stop writing. Find the biggest folders with: sudo du -xh / --max-depth=2 | sort -h | tail -20"
+        labels:
+          severity: critical
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: '(1 - node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"} / node_filesystem_size_bytes{mountpoint="/",fstype!="tmpfs"}) * 100'
+              instant: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [90]
+
+      # Catches a runaway log or a stuck job filling the disk fast, long
+      # before the 80% / 90% alerts. Uses the trend of the last 6 hours.
+      - uid: pi-disk-filling-fast
+        title: Pi Disk Will Fill Within 24h
+        condition: C
+        for: 1h
+        noDataState: OK
+        annotations:
+          summary: "At the current rate the Pi's disk will be full within a day"
+          description: "Free space on / has been dropping fast for the last 6 hours ({{ $values.B.Value | printf \"%.1f\" }} GB free now). Find what is growing: sudo du -xh / --max-depth=2 | sort -h | tail -20, and docker system df."
+        labels:
+          severity: warning
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              expr: 'node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"} / 1e9 and predict_linear(node_filesystem_avail_bytes{mountpoint="/",fstype!="tmpfs"}[6h], 86400) < 0'
+              instant: false
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: B
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: threshold
+              expression: B
+              conditions:
+                - evaluator:
+                    type: gt
+                    params: [0]
+
+      # Error spikes: compare the last 15 minutes with the average 15 minutes
+      # of the day before. Fires when there are over 50 error lines AND at
+      # least 3x the usual amount, so a steady background of errors stays quiet.
+      - uid: pi-error-log-spike
+        title: Pi Error Log Spike
+        condition: E
+        for: 5m
+        noDataState: OK
+        annotations:
+          summary: "The Pi's system logs show a spike in errors"
+          description: "{{ $values.C.Value | printf \"%.0f\" }} error-level journal lines in the last 15 minutes (a normal 15 minutes yesterday had about {{ $values.D.Value | printf \"%.0f\" }}). In Grafana Explore (Loki) run: {job=\"journal\", priority=~\"emerg|alert|crit|err\"}"
+        labels:
+          severity: warning
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: loki
+            model:
+              expr: 'sum(count_over_time({job="journal", priority=~"emerg|alert|crit|err"} [15m])) or vector(0)'
+              queryType: instant
+          - refId: B
+            relativeTimeRange:
+              from: 87300
+              to: 0
+            datasourceUid: loki
+            model:
+              expr: '(sum(count_over_time({job="journal", priority=~"emerg|alert|crit|err"} [24h] offset 15m)) or vector(0)) / 96'
+              queryType: instant
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: D
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: B
+              reducer: last
+          - refId: E
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$C > 50 && $C > 3 * $D'
+
+      - uid: container-error-log-spike
+        title: Container Error Log Spike
+        condition: E
+        for: 5m
+        noDataState: OK
+        annotations:
+          summary: "Docker containers on the Pi are logging a spike in errors"
+          description: "{{ $values.C.Value | printf \"%.0f\" }} container log lines with error/panic/fatal in the last 15 minutes (a normal 15 minutes yesterday had about {{ $values.D.Value | printf \"%.0f\" }}). In Grafana Explore (Loki) run: {job=\"docker\"} |~ \"(?i)(error|panic|fatal)\""
+        labels:
+          severity: warning
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 900
+              to: 0
+            datasourceUid: loki
+            model:
+              expr: 'sum(count_over_time({job="docker"} |~ `(?i)\b(level=error|error|panic|fatal)\b` [15m])) or vector(0)'
+              queryType: instant
+          - refId: B
+            relativeTimeRange:
+              from: 87300
+              to: 0
+            datasourceUid: loki
+            model:
+              expr: '(sum(count_over_time({job="docker"} |~ `(?i)\b(level=error|error|panic|fatal)\b` [24h] offset 15m)) or vector(0)) / 96'
+              queryType: instant
+          - refId: C
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: A
+              reducer: last
+          - refId: D
+            datasourceUid: __expr__
+            model:
+              type: reduce
+              expression: B
+              reducer: last
+          - refId: E
+            datasourceUid: __expr__
+            model:
+              type: math
+              expression: '$C > 50 && $C > 3 * $D'
