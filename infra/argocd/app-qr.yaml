@@ -8,7 +8,7 @@ metadata:
 spec:
   project: default
   source:
-    repoURL: https://github.com/Blainmac333/Devops-Project.git
+    repoURL: https://github.com/Blainmac333/k8s-gitops-platform.git
     targetRevision: master
     path: k8s
   destination:
