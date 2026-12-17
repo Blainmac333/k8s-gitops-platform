@@ -1,0 +1,81 @@
+name: Dependabot rebase queue
+
+# Why this exists:
+# The "Protect Master" ruleset requires build-and-scan to pass AND the branch
+# to be up to date with master. When Dependabot opens several PRs at once,
+# the first one auto-merges, master moves, and the rest become "behind".
+# GitHub auto-merge never updates a branch by itself, and Dependabot only
+# rebases on its own when there's a merge conflict, so those PRs would sit
+# there forever.
+#
+# After every push to master (including each Dependabot merge), this asks
+# Dependabot to rebase the oldest behind PR that has auto-merge on. That PR
+# re-runs build-and-scan, auto-merge merges it, master moves, and this runs
+# again for the next one. One PR at a time, so CI isn't wasted on rebases
+# that would be out of date again a few minutes later.
+
+on:
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-rebase
+  cancel-in-progress: false
+
+jobs:
+  rebase-next:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ask Dependabot to rebase the next PR in the queue
+        shell: bash
+        env:
+          # The comment must come from a real user with write access, or
+          # Dependabot ignores it. GH_PAT is Blain's fine-grained token
+          # (needs Pull requests: read and write).
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # Open Dependabot PRs with auto-merge on, oldest first.
+          PRS=$(gh api "repos/$REPO/pulls?state=open&per_page=100&sort=created&direction=asc" \
+            --jq '.[] | select(.user.login == "dependabot[bot]" and .auto_merge != null) | .number')
+          if [ -z "$PRS" ]; then
+            echo "No Dependabot PRs waiting for auto-merge."
+            exit 0
+          fi
+
+          for PR in $PRS; do
+            # mergeable_state is worked out lazily after master moves, so it
+            # can read "unknown" for a few seconds.
+            STATE=unknown
+            for _ in $(seq 1 10); do
+              STATE=$(gh api "repos/$REPO/pulls/$PR" --jq '.mergeable_state')
+              [ "$STATE" != "unknown" ] && break
+              sleep 3
+            done
+            SHA=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')
+            CHECK=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=build-and-scan" \
+              --jq '.check_runs[0].status // "none"')
+            echo "PR #$PR: mergeable_state=$STATE build-and-scan=$CHECK"
+
+            # Already rebased and still testing: let it finish and merge first.
+            if [ "$CHECK" = "queued" ] || [ "$CHECK" = "in_progress" ]; then
+              echo "PR #$PR is still running build-and-scan. Waiting for it."
+              exit 0
+            fi
+
+            if [ "$STATE" = "behind" ]; then
+              echo "Asking Dependabot to rebase PR #$PR"
+              gh api "repos/$REPO/issues/$PR/comments" -f body='@dependabot rebase' >/dev/null
+              exit 0
+            fi
+            # Anything else (conflicts, failed check, already clean) doesn't
+            # need us: skip it and look at the next PR.
+          done
+          echo "Nothing behind master to rebase."
