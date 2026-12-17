@@ -39,7 +39,7 @@ All services run under the **\*.blainweb.com** domain, routed through a **Cloudf
 ## 🐳 Containerization & Deployment
 
 - Both frontend and backend have independent **Dockerfiles**.  
-- Images are built for ARM64 via **GitHub Actions** (GitHub-hosted runner with QEMU) on every push to `master`.  
+- Images are built natively for ARM64 via **GitHub Actions** on GitHub's `ubuntu-24.04-arm` runners (backend and frontend in parallel, with a BuildKit layer cache) on every push to `master`.  
 - Versioned images are pushed to **GitHub Container Registry (GHCR)**.  
 - Deployments are managed by **Argo CD** via Kubernetes manifests.  
 - Each deployment uses `revisionHistoryLimit: 2` to retain only two previous rollouts for clean rollback capability.  
@@ -82,20 +82,40 @@ Secrets are injected during CI/CD to:
 
 ## 🔁 CI/CD Pipeline (GitHub Actions)
 
-Images are built on GitHub-hosted runners. The **Raspberry Pi** runs a **self-hosted ARM64 GitHub Actions runner full-time**, which handles the deploy steps that need access to the cluster and the Docker stack on the Pi.
+Images are built on GitHub-hosted runners. The **Raspberry Pi** runs a **self-hosted ARM64 GitHub Actions runner full-time** (a systemd service), which handles only the steps that need access to the cluster and the Docker stack on the Pi.
+
+### What happens when a PR merges
+
+```plaintext
+PR opened ──► Build and Test (build-and-scan: build both images + Trivy gate)
+                 │  required check on master, branch must be up to date
+                 ▼
+merge to master ──► Build, Push, and Deploy to Pi
+                      1. build-and-push   native ARM64 matrix (backend ‖ frontend), gha cache → GHCR :<sha>
+                      2. gitops-update    pin :<sha> in k8s/*.yaml, commit back to master
+                      3. deploy (Pi)      refresh Argo CD, wait until both Deployments run :<sha>,
+                                          then smoke test the new release (Caddy → Traefik → k3s)
+```
+
+Changes to `infra/**` or `monitoring/**` start their own **Platform** or **Monitoring** workflow instead, so an app release never re-applies the whole Pi setup. Each Pi workflow has its own concurrency group with `cancel-in-progress: false`, so a newer push queues behind a running deploy instead of killing it halfway.
+
+The **Protect Master** ruleset requires the `build-and-scan` check and an up-to-date branch before anything (including Dependabot) can merge.
 
 ### Workflow Overview
 
 | Workflow | Trigger | Description |
 |-----------|---------|--------------|
-| **Build and Test** | Pull requests to `master` (once per commit) | Builds both images locally and runs the Trivy gate, so a PR with a fixable CRITICAL CVE fails before it can merge. Pushes nothing. |
-| **Build, Push, and Deploy to Pi** | Push to `master` | Builds ARM64 images for backend and frontend on native ARM runners, tags them with the Git commit SHA and pushes to GHCR. A second job pins the new image tags in `k8s/` and commits back to `master`. Finally the Pi runner asks Argo CD to sync, confirms both Deployments run the new image tag, and smoke tests the new release end to end. App only, so it takes about a minute on the Pi. |
+| **Build and Test** | Pull requests to `master` (once per commit, older runs cancelled); pushes to `master`; Mondays 06:00 UTC; manual | Job `build-and-scan` builds both images locally and runs the Trivy gate, so a PR with a fixable CRITICAL CVE fails before it can merge. Also uploads Trivy SARIF reports to the repo's **Security** tab (the `master` and weekly runs keep those alerts current). Pushes nothing. |
+| **Build, Push, and Deploy to Pi** | Push to `master` | Builds ARM64 images for backend and frontend on native ARM runners, tags them with the Git commit SHA and pushes to GHCR. A second job pins the new image tags in `k8s/` and commits back to `master`. Finally the Pi runner asks Argo CD to sync, confirms both Deployments run the new image tag, and smoke tests the new release end to end. Usually 1 to 2 minutes in total, with about 20 to 40 seconds on the Pi. |
 | **Platform** | Push to `master` touching `infra/**` or the k8s exporter manifests in `monitoring/`; Sundays 04:00 UTC; manual | Re-applies cluster setup on the Pi: GHCR pull secret, Argo CD and the `qr-app` Application, Velero (credentials, chart, schedules, metrics Service), cert-manager, MetalLB, Traefik config, cAdvisor and kube-state-metrics. The weekly run puts back anything that drifted. |
-| **Monitoring** | Push to `master` touching `monitoring/**`, `docker-compose.yml` or `Caddyfile`; manual | Syncs `~/apps/devops-qr` on the Pi, writes Grafana secrets, runs `docker compose up -d`, restarts Prometheus/Alloy/Grafana and waits until each is ready, then reloads Caddy. |
+| **Monitoring** | Push to `master` touching `monitoring/**`, `docker-compose.yml`, `Caddyfile` or `pi/**`; manual | Syncs `~/apps/devops-qr` on the Pi, writes `grafana.env` from secrets (Grafana admin password, Discord webhook), installs the Healthchecks.io heartbeat timer, runs `docker compose up -d`, validates `prometheus.yml` with `promtool` and hot-reloads it (`/-/reload`, no scrape gap), restarts Alloy and Grafana and waits until each is ready, then reloads Caddy. |
 | **Dependabot auto-merge** | Dependabot PRs | Approves Dependabot PRs and enables auto-merge using `GH_PAT`. Merges made with the default `GITHUB_TOKEN` do not trigger other workflows, so the PAT is what makes a Dependabot merge start a deploy. |
+| **Dependabot rebase queue** | Push to `master`; after each deploy or Build and Test run; hourly; manual | Because `master` must be up to date to merge, a batch of Dependabot PRs gets stuck "behind" after the first one merges. This updates the oldest behind PR (the "Update branch" button, via the API), waits for it to merge, then moves to the next, so a weekly batch drains with no clicks. |
+| **External checks** | Every 15 minutes; manual | Runs on GitHub's runners, outside the Pi: checks `https://qr.blainweb.com` and whether the Pi runner is online, and reports both to Healthchecks.io (see [Outside alerts](#outside-alerts-when-the-pi-itself-is-down)). |
 | **Terraform** | PR / merge to `master` | Runs `terraform plan` on PRs (posts result as a PR comment) and `terraform apply` on merge for any DNS changes. |
 | **Velero Restore Test** | Mondays 02:30 UTC | Creates a test backup of a temporary namespace, verifies full restore integrity, then prunes old test backups (keeps 5). |
 | **Velero Cleanup** | Sundays 03:10 UTC | Deletes old test backups to manage storage space efficiently. |
+| **Claude Code / Claude Code Review** | PRs and `@claude` mentions | AI code review on pull requests. |
 
 Dependabot checks GitHub Actions, pip, npm, Docker base images and the docker-compose monitoring images weekly (`.github/dependabot.yml`).
 
@@ -104,10 +124,25 @@ Dependabot checks GitHub Actions, pip, npm, Docker base images and the docker-co
 - 🔁 **Zero-Downtime Rolling Updates** — Kubernetes manages rollout and rollback.  
 - 🔒 **Immutable Builds** — Each build is tied to a unique commit SHA tag.  
 - 🔄 **Self-Healing Cluster** — Argo CD restores drifted resources to match Git.  
-- 💻 **ARM64 Images** — Images are cross-built for ARM64 on GitHub-hosted runners; the Pi runner deploys them.  
-- 🤖 **Automated Dependency Updates** — Dependabot PRs that pass CI are auto-merged and deployed.  
+- 💻 **ARM64 Images** — Images are built natively on GitHub's ARM64 runners (no QEMU emulation) with a layer cache; the Pi runner only deploys them.  
+- ✔️ **Verified Releases** — A deploy only passes once Argo CD reports the new commit SHA on both Deployments and the end-to-end smoke test succeeds.  
+- 🤖 **Automated Dependency Updates** — Dependabot PRs that pass the required `build-and-scan` check are auto-merged one at a time by the rebase queue, and each merge is deployed.  
 - 🌍 **IaC DNS** — DNS changes reviewed via PR before being applied to Cloudflare.  
-- 🛡️ **Container Security Scanning** — Trivy scans every image for fixable CRITICAL CVEs before push; the build is blocked if any are found.
+- 🛡️ **Container Security Scanning** — Trivy scans both images on every PR; a fixable CRITICAL CVE fails the required check and blocks the merge. Full reports appear in the GitHub **Security** tab.
+
+### Pipeline improvements (Dec 2026)
+
+A review of the pipeline's timings found slow emulated builds, duplicate CI runs, and a deploy that verified the old release instead of the new one. Fixed over PRs #401 to #415:
+
+| | Before | After |
+|---|---|---|
+| Deploy run (merge → verified live) | 7 to 9.5 min (9m39s baseline) | about 1.5 min for app code, about 2 min for dependency changes |
+| Image build | 6m43s (QEMU, backend then frontend) | 20 to 70s (native ARM64, in parallel, cached) |
+| Pi deploy job | 1m43s (re-applied all platform + monitoring setup) | 20 to 40s (app only) |
+| CI per PR commit | 2 runs (push + PR), about 6m50s of runner time, plus unused Docker Hub pushes | 1 run, about 3 min, nothing pushed |
+| Smoke test | checked the *previous* release | waits for the new SHA, then tests it |
+| Dependabot batch | PRs stuck "behind" until clicked by hand | queue merges them one by one, about 7 min each |
+| Pi outage alerting | none (Grafana runs on the Pi) | Healthchecks.io heartbeat, site and runner checks |
 
 ---
 
@@ -179,7 +214,7 @@ Velero exposes metrics on port `8085`, scraped by Prometheus via NodePort `31085
 
 ### Metrics Pipeline
 
-**Prometheus** runs locally on the Pi and scrapes all cluster components via NodePort services and Docker targets, storing metrics locally in its own TSDB.
+**Prometheus** runs locally on the Pi and scrapes all cluster components via NodePort services and Docker targets, storing metrics locally in its own TSDB. The `monitoring/` folder is mounted into the container, so the Monitoring workflow checks a changed `prometheus.yml` with `promtool` and hot-reloads it without a restart.
 
 ### Log Pipeline
 
@@ -222,7 +257,7 @@ Alert rules are provisioned from `monitoring/grafana-provisioning/alerting/rules
 | **Pod OOMKilled** | Container terminated with OOMKilled reason | Warning |
 | **Monitoring Stack Down** | Prometheus or kube-state-metrics unreachable for 2 minutes | Critical |
 
-Alerts are delivered via **Discord** webhook. The Velero alert targets only the `schedule="daily-backup"` production metric and has a 5-minute grace period to avoid false positives from transient scrape gaps.
+Alerts are delivered via **Discord** webhook. `contactpoints.yaml` reads the URL as `$DISCORD_WEBHOOK_URL` from `grafana.env`, so the secret is never written into a tracked file. The Velero alert targets only the `schedule="daily-backup"` production metric and has a 5-minute grace period to avoid false positives from transient scrape gaps.
 
 ### Outside alerts (when the Pi itself is down)
 
@@ -241,6 +276,12 @@ Healthchecks.io only notifies on a change of state, so an outage gives one "down
 ## 🌍 Hosting Architecture
 
 ```plaintext
+[GitHub]
+├── Actions on GitHub's runners: CI + Trivy, native ARM64 image builds, Dependabot queue, external checks
+└── GHCR (private images, tagged with the commit SHA)
+
+[Healthchecks.io]  ← heartbeat from the Pi + site/runner checks from GitHub → Discord
+
 [Cloudflare Edge]
 ├── Proxied CNAME records managed by Terraform
 └── Tunnel (qr-pi) → cloudflared on Pi → Caddy (port 80)
@@ -257,8 +298,11 @@ Healthchecks.io only notifies on a change of state, so an outage gives one "down
 │   ├── Caddy (reverse proxy)
 │   ├── Grafana + Prometheus + Loki (fully local monitoring stack)
 │   ├── Grafana Alloy (log collector → local Loki)
-│   ├── cAdvisor + Node Exporter (metrics collectors)
-│   └── GitHub Actions Runner (Self-Hosted ARM64, always-on)
+│   └── cAdvisor + Node Exporter (metrics collectors)
+│
+├── systemd
+│   ├── GitHub Actions Runner (Self-Hosted ARM64, always-on)
+│   └── hc-heartbeat.timer (pings Healthchecks.io every 5 min)
 │
 └── Persistent Volumes → Backblaze B2 (via Velero)
 ```
@@ -292,6 +336,9 @@ Real operational issues encountered and resolved — included here because they 
 | **Argo CD admin login failure** | The Helm values used `argoAdminPassword` and `argoAdminPasswordMtime`, but chart 7.7.10 expects `argocdServerAdminPassword` and `argocdServerAdminPasswordMtime`; the invalid keys were ignored. A live reset also requires restarting the actual deployment, `argo-cd-argocd-server`. | Corrected the Helm keys, generated a bcrypt hash on the Pi, patched `argocd-secret`, restarted `argo-cd-argocd-server`, and recorded the recovery procedure in `docs/credentials.md`. |
 | **CI blocked by a transitive CVE** | Trivy's CRITICAL gate failed every PR because of a vulnerable `cross-spawn` version pulled in indirectly by another npm package. | Bumped the lockfile to a patched `cross-spawn`, moved the frontend image to `node:24-bookworm-slim`, and switched the build to `npm ci` so the lockfile is what gets installed. |
 | **Dependabot merges never deployed** | The auto-merge workflow merged with `GITHUB_TOKEN`. GitHub does not start other workflows from events made with that token, so `deploy.yml` never ran after Dependabot merges. | Enabled auto-merge with a fine-grained `GH_PAT`, stored as both an Actions and a Dependabot secret, so the merge counts as a normal push and triggers the deploy. |
+| **Deploy smoke test checked the old release** | The Pi deploy job ran before the job that pinned the new image tags, so Argo CD was still serving the previous release when the smoke test ran. The new release went live a few minutes later, unverified. | Reordered the jobs (build → pin → deploy). The Pi job now asks Argo CD to refresh and waits until both Deployments run the new commit SHA before smoke testing. |
+| **Dependabot PRs stuck "behind" master** | The branch ruleset requires PRs to be up to date. After one Dependabot PR merged, the rest of the batch fell behind, and GitHub auto-merge never updates a branch by itself. `@dependabot rebase` comments were sometimes ignored, and the deploy's own image-pin commit put PRs behind again. | Added a queue workflow that updates the oldest behind PR through the update-branch API after each push, deploy and CI run. Lesson: a commit message containing the skip-CI marker also skips required checks, so keep it out of normal commits. |
+| **Alerts silently not reaching Discord** | The Discord webhook had been deleted on the Discord side (404 "Unknown Webhook"), and the URL was `sed`-ed into a tracked file that other workflows' `git reset` kept undoing. | Created a new webhook, moved it to `grafana.env` with Grafana env interpolation, and confirmed with Grafana's contact point **Test** button. |
 | **Leftover pre-k3s containers on the Pi** | Old docker-compose QR frontend/backend containers from before the k3s migration had `restart: unless-stopped` and kept running alongside the k3s pods, unnoticed. | Found while rotating the GHCR token, stopped and removed them, and confirmed the site was still served by k3s. Lesson: decommission old deployments fully, not just replace them. |
 
 ---
@@ -305,10 +352,10 @@ Real operational issues encountered and resolved — included here because they 
 | **Storage** | k3s PersistentVolume (QR images), Backblaze B2 (backups, Terraform state) |
 | **Orchestration** | Kubernetes (k3s) |
 | **Continuous Delivery** | Argo CD (GitOps) |
-| **CI/CD** | GitHub Actions (GitHub-hosted builds, self-hosted ARM64 Pi runner for deploys), Dependabot |
+| **CI/CD** | GitHub Actions (native ARM64 GitHub-hosted builds, self-hosted ARM64 Pi runner for deploys), Dependabot, Trivy |
 | **Monitoring** | Grafana, Prometheus, Loki (fully self-hosted) |
 | **Log Shipping** | Grafana Alloy → local Loki |
-| **Alerting** | Grafana Alerting → Discord |
+| **Alerting** | Grafana Alerting → Discord; Healthchecks.io → Discord for Pi/site/runner outages |
 | **Backups** | Velero |
 | **Reverse Proxy** | Caddy → Traefik |
 | **DNS / Tunneling** | Cloudflare Tunnel, Terraform |
@@ -327,7 +374,7 @@ This project demonstrates:
 - 🧠 Self-hosted CI/CD, monitoring, and recovery on ARM hardware.  
 - 🔐 Secure secrets and image management with GitHub + GHCR.  
 - 💾 Real-world disaster recovery using Velero and Backblaze B2.  
-- 📈 Production-grade observability, alerting, and monitoring — fully self-hosted, no external dependency.  
+- 📈 Production-grade observability, alerting, and monitoring — self-hosted, with an outside check that still alerts when the Pi is down.  
 - 🌍 Infrastructure-as-Code DNS management via Terraform with full GitOps review flow.
 
 ---
@@ -339,9 +386,10 @@ This project demonstrates:
 - Velero performs daily verified backups to Backblaze B2 with 7-day retention.  
 - Grafana dashboards actively monitor cluster health with Discord alerting for 9 alert conditions.  
 - Metrics and logs are fully self-hosted: Prometheus stores metrics locally, Loki (via Grafana Alloy) stores logs locally — no external cloud monitoring dependency.  
-- The GitHub Actions deploy pipeline runs entirely on the **self-hosted ARM64 Pi runner**.  
+- Images are built on GitHub's native ARM64 runners; the **self-hosted ARM64 Pi runner** deploys them, and a deploy only passes once the new release is live and smoke tested.  
 - Terraform manages all DNS records for blainweb.com subdomains, with state stored in Backblaze B2.  
-- Trivy scans every image build for fixable CRITICAL CVEs and blocks the build if any are found.  
-- Dependabot updates are auto-merged and deployed without manual steps.  
+- Trivy scans every PR for fixable CRITICAL CVEs as a required check, with reports in the Security tab.  
+- Dependabot updates are auto-merged one at a time and deployed without manual steps.  
+- Healthchecks.io alerts Discord if the Pi, the site or the Pi runner goes down.  
 - Liveness and readiness probes active on all deployments; Kubernetes auto-restarts unhealthy pods and withholds traffic until they pass.  
 - Pi nodes run **Ubuntu Server (headless)** with SSH hardened to key-based auth only; password authentication disabled.
