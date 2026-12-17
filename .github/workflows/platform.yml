@@ -1,0 +1,460 @@
+name: Platform (k3s cluster setup on Pi)
+
+# Cluster-level setup that rarely changes: GHCR pull secret, Argo CD and the
+# qr-app Application, Velero, cert-manager, MetalLB, Traefik, cAdvisor and
+# kube-state-metrics. Split out of deploy.yml so app pushes don't re-apply all
+# of this. Runs when these files change, on demand, and weekly to put back
+# anything that drifted (and refresh secrets from Actions secrets).
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "infra/**"
+      - "monitoring/cadvisor-daemonset.yaml"
+      - "monitoring/kube-state-metrics*.yaml"
+      - ".github/workflows/platform.yml"
+  schedule:
+    - cron: "0 4 * * 0"  # Sundays 04:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: platform-pi
+  cancel-in-progress: false
+
+jobs:
+  platform:
+    runs-on: [self-hosted, Linux, ARM64]
+    permissions:
+      contents: read
+    env:
+      KUBECONFIG: /home/blain/.kube/config
+    steps:
+      # Manifests are applied from this checkout (the runner workspace), not
+      # from ~/apps/devops-qr, so this workflow never resets the monitoring
+      # stack's working copy on the Pi.
+      - uses: actions/checkout@v7
+
+      - name: Ensure kubeconfig for runner
+        run: |
+          set -euo pipefail
+          mkdir -p /home/blain/.kube
+          # copy the root-owned k3s kubeconfig to the runner user's home
+          sudo cp /etc/rancher/k3s/k3s.yaml /home/blain/.kube/config
+          sudo chown blain:blain /home/blain/.kube/config
+          chmod 600 /home/blain/.kube/config
+
+          # Compatibility-friendly sanity checks (don’t fail deploy if they hiccup)
+          kubectl version --client=true || true
+          kubectl cluster-info || true
+          kubectl get nodes -o wide || true
+
+      - name: Ensure GHCR pull secret exists
+        shell: bash
+        env:
+          GHCR_USER: ${{ github.repository_owner }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GHCR_READ_TOKEN:-}" ]; then
+            echo "GHCR_READ_TOKEN not set; skipping pull-secret setup."
+            exit 0
+          fi
+
+          kubectl get ns qr >/dev/null 2>&1 || kubectl create ns qr
+
+          kubectl -n qr create secret docker-registry ghcr-creds \
+            --docker-server=ghcr.io \
+            --docker-username="${GHCR_USER}" \
+            --docker-password="${GHCR_READ_TOKEN}" \
+            --docker-email=none@example.com \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+          kubectl -n qr patch serviceaccount default \
+            --type merge \
+            -p '{"imagePullSecrets":[{"name":"ghcr-creds"}]}' >/dev/null || true
+
+          echo "✅ Ensured ghcr-creds in namespace 'qr'"
+
+      # --- Argo CD: install via HelmChart and expose via Traefik ---
+      - name: Apply Argo CD namespace + HelmChart
+        run: |
+          set -e
+          kubectl apply -f infra/argocd/namespace.yaml
+          kubectl apply -f infra/argocd/helmchart.yaml
+
+      - name: Wait for Argo CD core to be Ready
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          NS=argocd
+
+          echo "⏳ Waiting for Argo CD deployments to appear…"
+          # Wait up to ~5 minutes for the Helm controller to create resources
+          for i in {1..60}; do
+            CNT=$(kubectl -n "$NS" get deploy \
+              -l app.kubernetes.io/part-of=argocd \
+              --no-headers 2>/dev/null | wc -l | xargs)
+            if [[ "$CNT" -ge 2 ]]; then
+              echo "Found $CNT Argo CD deployments."
+              break
+            fi
+            sleep 5
+          done
+
+          if [[ "${CNT:-0}" -lt 2 ]]; then
+            echo "❌ Argo CD deployments did not appear in time."
+            kubectl -n "$NS" get all || true
+            kubectl -n kube-system get pods -l app=helm,name=argo-cd -A || true
+            exit 1
+          fi
+
+          echo "⏳ Waiting for server & repo-server rollouts…"
+          kubectl -n "$NS" rollout status deploy -l app.kubernetes.io/name=argocd-server --timeout=600s || {
+            echo "❌ argocd-server rollout timed out. Pod state:"
+            kubectl -n "$NS" get pods -l app.kubernetes.io/name=argocd-server -o wide || true
+            kubectl -n "$NS" describe pods -l app.kubernetes.io/name=argocd-server || true
+            exit 1
+          }
+          kubectl -n "$NS" rollout status deploy -l app.kubernetes.io/name=argocd-repo-server --timeout=600s || {
+            echo "❌ argocd-repo-server rollout timed out. Pod state:"
+            kubectl -n "$NS" get pods -l app.kubernetes.io/name=argocd-repo-server -o wide || true
+            kubectl -n "$NS" describe pods -l app.kubernetes.io/name=argocd-repo-server || true
+            exit 1
+          }
+
+          echo "⏳ Waiting for application-controller (StatefulSet)…"
+          kubectl -n "$NS" rollout status statefulset -l app.kubernetes.io/name=argocd-application-controller --timeout=600s || {
+            echo "❌ argocd-application-controller rollout timed out. Pod state:"
+            kubectl -n "$NS" get pods -l app.kubernetes.io/name=argocd-application-controller -o wide || true
+            kubectl -n "$NS" describe pods -l app.kubernetes.io/name=argocd-application-controller || true
+            exit 1
+          }
+
+          echo "✅ Argo CD core is Ready."
+
+
+      - name: Create/Update Argo CD Application for qr
+        run: |
+          set -e
+          kubectl apply -f infra/argocd/app-qr.yaml
+
+      # -------- Velero (Backblaze B2) --------
+      - name: Ensure Velero namespace + credentials Secret
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # Namespace (idempotent)
+          kubectl get ns velero >/dev/null 2>&1 || kubectl create ns velero
+          kubectl apply -f infra/velero/namespace.yaml
+
+          # Credentials Secret (from GitHub Actions secrets)
+          kubectl -n velero apply -f - <<EOF
+          apiVersion: v1
+          kind: Secret
+          metadata:
+            name: velero-credentials
+          type: Opaque
+          stringData:
+            cloud: |
+              [default]
+              aws_access_key_id = ${B2_KEY_ID}
+              aws_secret_access_key = ${B2_APP_KEY}
+          EOF
+
+          # Quick sanity: both keys must be non-empty
+          test -n "${B2_KEY_ID}" && test -n "${B2_APP_KEY}" || { echo "❌ Missing Backblaze secrets"; exit 1; }
+        env:
+          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
+          B2_APP_KEY: ${{ secrets.B2_APP_KEY }}
+
+      - name: Install/upgrade Velero via HelmChart (fail-soft on B2 caps)
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubectl apply -f infra/velero/helmchart.yaml
+
+          # Wait for the velero Deployment to appear
+          echo "⏳ Waiting for velero Deployment to exist…"
+          for i in {1..60}; do
+            kubectl -n velero get deploy/velero >/dev/null 2>&1 && break || true
+            sleep 2
+          done
+          if ! kubectl -n velero get deploy/velero >/dev/null 2>&1; then
+            echo "❌ velero Deployment not created. Dumping Helm install job logs:"
+            JOB=$(kubectl -n kube-system get job -l helmcharts.helm.cattle.io/chart=velero -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+            if [[ -n "${JOB:-}" ]]; then
+              POD=$(kubectl -n kube-system get pod -l job-name="${JOB}" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+              kubectl -n kube-system logs "${POD}" -c helm --tail=200 || true
+            fi
+            exit 1
+          fi
+
+          echo "⏳ Waiting for velero rollout…"
+          # During a Helm upgrade the controller briefly deletes and recreates the
+          # Deployment, which causes 'rollout status' to exit with "object has been
+          # deleted". Retry a few times to ride out that window.
+          ROLLED_OUT=false
+          for attempt in {1..3}; do
+            if kubectl -n velero rollout status deploy/velero --timeout=180s; then
+              ROLLED_OUT=true
+              break
+            fi
+            echo "⚠️  rollout status failed (attempt $attempt/3) — waiting for Deployment to stabilise..."
+            sleep 15
+            for i in {1..20}; do
+              kubectl -n velero get deploy/velero >/dev/null 2>&1 && break || true
+              sleep 3
+            done
+          done
+          if [[ "$ROLLED_OUT" != "true" ]]; then
+            echo "❌ velero rollout did not complete after 3 attempts"
+            kubectl -n velero get pods -o wide || true
+            kubectl -n velero describe deploy/velero || true
+            exit 1
+          fi
+          kubectl -n velero get pods -o wide || true
+          kubectl -n velero get ds/node-agent -o wide || true
+
+          # Wait for BSL to become Available. If Backblaze caps are hit, pass the step and mark SKIP.
+          echo "⏳ Waiting for BackupStorageLocation=Available…"
+          for i in {1..90}; do
+            PHASE=$(kubectl -n velero get backupstoragelocation default -o jsonpath='{.status.phase}' 2>/dev/null || echo "")
+            MSG=$(kubectl -n velero get backupstoragelocation default -o jsonpath='{.status.message}' 2>/dev/null || echo "")
+            echo "BSL phase: ${PHASE:-<none>} ${MSG:+| $MSG}"
+
+            [[ "$PHASE" == "Available" ]] && break
+
+            shopt -s nocasematch
+            if [[ "$MSG" =~ transaction[[:space:]]+cap[[:space:]]+exceeded ]]; then
+              echo "⚠️  Backblaze B2 transaction cap exceeded; continuing deploy."
+              exit 0
+            fi
+            shopt -u nocasematch
+            sleep 2
+          done
+
+          PHASE=$(kubectl -n velero get backupstoragelocation default -o jsonpath='{.status.phase}' 2>/dev/null || echo "")
+          if [[ "$PHASE" != "Available" ]]; then
+            echo "❌ BackupStorageLocation not Available. Details:"
+            kubectl -n velero get backupstoragelocation -o wide || true
+            kubectl -n velero describe backupstoragelocation default || true
+            echo "Secret present?"
+            kubectl -n velero get secret velero-credentials -o yaml || true
+            exit 1
+          fi
+
+          echo "✅ Velero installed and BSL is Available."
+          kubectl -n velero get backupstoragelocation -o wide
+
+      - name: Apply Velero schedules
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubectl apply -f infra/velero/schedule-daily.yaml
+          kubectl -n velero get schedules
+          kubectl -n velero describe schedule | sed -n '1,120p'
+
+      # -------- end Velero --------
+
+      - name: Apply Velero metrics Service
+        run: |
+          set -e
+          kubectl get ns velero >/dev/null 2>&1 || kubectl create ns velero
+          # Apply the Services from the correct path
+          kubectl -n velero apply -f infra/velero/metrics-service.yaml
+
+          # Quick sanity: list the services we just applied
+          kubectl -n velero get svc velero-metrics velero-metrics-nodeport -o wide
+
+          # (optional) Wait until Endpoints are populated
+          for i in $(seq 1 15); do
+            if kubectl -n velero get endpoints velero-metrics -o jsonpath='{.subsets[0].addresses[0].ip}' 2>/dev/null | grep -q .; then
+              echo "✅ velero-metrics endpoints are ready"
+              break
+            fi
+            sleep 2
+          done
+
+      # -------- cert-manager, MetalLB, Traefik --------
+      - name: Install cert-manager via HelmChart
+        run: |
+          set -e
+          kubectl apply -f infra/cert-manager/helmchart.yaml
+
+          # Wait up to 5 min for the Helm controller to create the cert-manager deployments
+          echo "Waiting for cert-manager deployments to appear..."
+          for i in {1..60}; do
+            CNT=$(kubectl -n cert-manager get deploy --no-headers 2>/dev/null | wc -l | xargs)
+            if [[ "${CNT:-0}" -ge 3 ]]; then
+              echo "Found $CNT cert-manager deployments."
+              break
+            fi
+            sleep 5
+          done
+
+      - name: Wait for cert-manager to be Available
+        run: |
+          set -e
+          kubectl -n cert-manager rollout status deploy/cert-manager --timeout=300s
+          kubectl -n cert-manager rollout status deploy/cert-manager-webhook --timeout=300s
+          kubectl -n cert-manager rollout status deploy/cert-manager-cainjector --timeout=300s
+
+      - name: Install MetalLB via HelmChart
+        run: |
+          set -e
+          kubectl apply -f infra/metallb/helmchart.yaml
+
+          # Wait for MetalLB CRDs to exist before we apply IPAddressPool / L2Advertisement
+          echo "Waiting for MetalLB CRDs..."
+          for i in {1..60}; do
+            kubectl get crd ipaddresspools.metallb.io >/dev/null 2>&1 && \
+            kubectl get crd l2advertisements.metallb.io >/dev/null 2>&1 && \
+            echo "MetalLB CRDs ready." && break || true
+            sleep 5
+          done
+
+          # Confirm CRDs actually appeared
+          kubectl get crd ipaddresspools.metallb.io l2advertisements.metallb.io
+
+          # Wait for the MetalLB controller (which runs the admission webhook) to be
+          # ready. Without this, applying IPAddressPool / L2Advertisement fails with
+          # "no endpoints available for service metallb-webhook-service".
+          echo "Waiting for MetalLB controller rollout..."
+          kubectl -n metallb-system rollout status deploy/metallb-controller --timeout=300s
+
+      - name: Apply cluster infra (MetalLB, Traefik, ClusterIssuer)
+        run: |
+          set -e
+          kubectl apply -f infra/metallb/lan-pool.yaml
+          kubectl apply -f infra/traefik/helmchartconfig.yaml
+          kubectl apply -f infra/cert-manager/clusterissuer-letsencrypt.yaml
+
+      - name: Wait for MetalLB to be Ready
+        run: |
+          set -e
+          kubectl -n metallb-system wait --for=condition=ready pod -l app=metallb --timeout=120s || true
+          kubectl -n metallb-system get pods -o wide
+
+      - name: Verify Traefik has LB IP 192.168.1.220
+        run: |
+          set -e
+          for i in $(seq 1 30); do
+            IP=$(kubectl -n kube-system get svc traefik -o jsonpath='{.status.loadBalancer.ingress[0].ip}' || true)
+            echo "EXTERNAL-IP: ${IP:-<none>}"
+            [ "$IP" = "192.168.1.220" ] && exit 0
+            sleep 2
+          done
+          echo "Traefik did not get 192.168.1.220 in time"
+          kubectl -n kube-system get svc traefik -o wide
+          kubectl -n metallb-system logs -l app=metallb,component=controller --tail=100 || true
+          kubectl -n metallb-system logs -l app=metallb,speaker --tail=100 || true
+          exit 1
+
+      # -------- Install/upgrade cAdvisor DaemonSet --------
+      - name: Install/upgrade cAdvisor DaemonSet (k3s/containerd)
+        run: |
+          set -e
+          kubectl apply -f monitoring/cadvisor-daemonset.yaml
+
+      - name: Wait for cAdvisor & verify Service/metrics
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # 1) Wait until the DaemonSet is ready
+          kubectl -n kube-system rollout status ds/cadvisor --timeout=180s
+
+          echo "Service:"
+          kubectl -n kube-system get svc cadvisor -o wide
+
+          # 2) Pick one cAdvisor pod
+          POD=$(kubectl -n kube-system get pod -l app=cadvisor -o jsonpath='{.items[0].metadata.name}')
+
+          # 3) Port-forward and probe /metrics
+          echo "Port-forward cadvisor pod and curl /metrics"
+          kubectl -n kube-system port-forward "pod/${POD}" 18080:8080 --address 127.0.0.1 >/tmp/cadvisor-pf.log 2>&1 &
+          PF_PID=$!
+          cleanup() { kill "$PF_PID" 2>/dev/null || true; }
+          trap cleanup EXIT
+
+          # Wait up to ~10s for the PF to come up
+          for i in {1..10}; do
+            if curl -sf http://127.0.0.1:18080/metrics >/dev/null; then
+              echo "✅ cAdvisor metrics reachable via port-forward"
+              break
+            fi
+            sleep 1
+          done
+
+          # 4) Fetch once into a file (avoid pipefail+head issue)
+          if ! curl -sf http://127.0.0.1:18080/metrics -o /tmp/cadvisor.metrics; then
+            echo "❌ Could not reach cAdvisor via port-forward"
+            echo "--- port-forward logs ---"
+            tail -n +1 /tmp/cadvisor-pf.log || true
+            kubectl -n kube-system get pods -l app=cadvisor -o wide || true
+            kubectl -n kube-system logs "$POD" --tail=200 || true
+            exit 1
+          fi
+
+          # Just *display* a preview
+          head -n 10 /tmp/cadvisor.metrics || true
+
+          # 5) Clean up PF explicitly (trap will also do it)
+          cleanup
+          trap - EXIT
+
+      - name: Best-effort NodePort curl (doesn’t fail build)
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          IP=$(hostname -I | awk '{print $1}')
+          for i in {1..15}; do
+            if curl -sf "http://$IP:31090/metrics" >/dev/null; then
+              echo "✅ NodePort reachable"
+              # Show a preview line or two for logs:
+              curl -sf "http://$IP:31090/metrics" | head -n 5 || true
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "⚠️ NodePort not reachable yet, continuing (Prometheus will retry)"
+
+      # -------- Install/upgrade kube-state-metrics --------
+      - name: Install/upgrade kube-state-metrics
+        run: |
+          set -e
+          kubectl apply -f monitoring/kube-state-metrics.yaml
+          kubectl apply -f monitoring/kube-state-metrics-nodeport.yaml
+
+      - name: Wait for kube-state-metrics to be Ready
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "⏳ Waiting for kube-state-metrics Deployment to appear…"
+          for i in {1..60}; do
+            kubectl -n kube-system get deploy/kube-state-metrics >/dev/null 2>&1 && break || true
+            sleep 5
+          done
+          kubectl -n kube-system rollout status deploy/kube-state-metrics --timeout=180s
+          echo "✅ kube-state-metrics ready"
+
+      - name: Verify kube-state-metrics NodePort (best-effort)
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          IP=$(hostname -I | awk '{print $1}')
+          for i in {1..15}; do
+            if curl -sf "http://$IP:30090/metrics" >/dev/null; then
+              echo "✅ kube-state-metrics NodePort reachable"
+              curl -sf "http://$IP:30090/metrics" | head -n 5 || true
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "⚠️ kube-state-metrics NodePort not reachable yet, continuing"
+      # -------- END kube-state-metrics --------
