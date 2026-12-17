@@ -17,11 +17,24 @@ name: Dependabot rebase queue
 # It used to comment "@dependabot rebase" instead, but Dependabot silently
 # ignored some of those comments and the queue stalled. The update-branch API
 # happens right away. The hourly run restarts the queue if a step ever fails.
+#
+# Each merge also makes deploy.yml push a "GitOps: pin images" commit about
+# 30s later. That commit is [skip ci], so it doesn't trigger the push event
+# here, but it does put the PR we just updated behind master again. So this
+# also runs when a deploy finishes and when a Build and Test run finishes: if
+# the PR that just passed build-and-scan is behind again, it gets updated
+# once more and then merges.
 
 on:
   push:
     branches:
       - master
+  workflow_run:
+    workflows:
+      - "Build, Push, and Deploy to Pi"
+      - "Build and Test"
+    types:
+      - completed
   schedule:
     - cron: '17 * * * *' # hourly safety net
   workflow_dispatch:
@@ -47,6 +60,13 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
+
+          # Runs started from a Dependabot-triggered workflow get no secrets.
+          # Nothing to do then: another trigger will pick the queue up.
+          if [ -z "$GH_TOKEN" ]; then
+            echo "GH_PAT isn't available to this run (Dependabot-triggered). Skipping."
+            exit 0
+          fi
 
           # Open Dependabot PRs with auto-merge on, oldest first.
           PRS=$(gh api "repos/$REPO/pulls?state=open&per_page=100&sort=created&direction=asc" \
