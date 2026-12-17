@@ -1,19 +1,17 @@
-name: External checks (site + Pi runner)
+name: External checks (site + Pi runner, manual)
 
-# Runs on GitHub's machines, not the Pi, so it still works when the Pi is down.
-# Each check reports to Healthchecks.io as success or /fail. Healthchecks.io
-# only notifies Discord when a check changes state (up -> down, down -> up),
-# so a long outage gives one alert and one "recovered" message, not one every
-# run. If GitHub stops running this schedule, the checks go quiet and
-# Healthchecks.io alerts about that too.
+# Manual check from GitHub's machines: is the site up, and does GitHub see the
+# Pi runner as online? Reports to the same Healthchecks.io checks as the Pi.
 #
-# Checks (slugs in the Healthchecks.io project):
-#   qr-site    https://qr.blainweb.com answers with HTTP 2xx/3xx
-#   pi-runner  the self-hosted Pi runner shows as online in GitHub
+# This used to run on a 15-minute schedule, but GitHub runs schedules in this
+# repo very late or not at all (hours late, sometimes skipped), which made
+# Healthchecks.io report false outages. The regular checks now run on the Pi
+# every 5 minutes (pi/healthchecks/hc-checks.sh). That still alerts when the
+# Pi is down, because Healthchecks.io alerts when the pings stop.
+#
+# Run it from Actions -> External checks -> Run workflow, e.g. after setup or
+# to confirm GitHub itself sees the runner.
 on:
-  schedule:
-    # Off the hour: GitHub delays many schedules at :00.
-    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
 
 concurrency:

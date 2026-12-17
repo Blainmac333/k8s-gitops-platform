@@ -262,11 +262,11 @@ These alerts come from [Healthchecks.io](https://healthchecks.io), not Grafana, 
    | Slug | Period | Grace |
    |---|---|---|
    | `pi-heartbeat` | 5 minutes | 10 minutes |
-   | `qr-site` | 15 minutes | 45 minutes |
-   | `pi-runner` | 15 minutes | 45 minutes |
+   | `qr-site` | 5 minutes | 10 minutes |
+   | `pi-runner` | 5 minutes | 10 minutes |
 
-   The grace for the GitHub checks is long because GitHub often starts scheduled workflows late.
-6. Give `GH_PAT` read access to runner status: GitHub **Settings → Developer settings → Fine-grained tokens → gitops-pat → Edit → Repository permissions → Administration: Read-only → Update**. The token value stays the same, so no secret needs changing.
+   All three are pinged by `hc-checks` on the Pi every 5 minutes.
+6. (Only for the manual External checks workflow.) Give `GH_PAT` read access to runner status: GitHub **Settings → Developer settings → Fine-grained tokens → gitops-pat → Edit → Repository permissions → Administration: Read-only → Update**. The token value stays the same, so no secret needs changing.
 7. Run **Actions → Monitoring → Run workflow** (installs the heartbeat on the Pi) and **Actions → External checks → Run workflow**. All three checks should turn green.
 
 ### `pi-heartbeat` is down
@@ -279,7 +279,7 @@ The Pi stopped pinging. It has crashed, lost power, lost its network, or the tim
 
 ### `qr-site` is down
 
-GitHub could not load https://qr.blainweb.com. The alert text says the HTTP code it got (`000` means no answer at all).
+The Pi could not load https://qr.blainweb.com through Cloudflare, or its pings stopped. The alert text says the HTTP code it got (`000` means no answer at all).
 
 - If `pi-heartbeat` is also down, fix the Pi first.
 - `530`/`1033` from Cloudflare: the tunnel is down. On the Pi, `systemctl status cloudflared` or `docker ps | grep cloudflared`.
@@ -287,11 +287,11 @@ GitHub could not load https://qr.blainweb.com. The alert text says the HTTP code
 
 ### `pi-runner` is down
 
-GitHub shows the self-hosted runner as offline, so deploys and Pi workflows will queue and never start.
+The runner process (`Runner.Listener`) isn't running on the Pi, or its pings stopped. Deploys and Pi workflows will queue and never start.
 
 - If `pi-heartbeat` is also down, fix the Pi first.
 - On the Pi: `sudo systemctl status 'actions.runner.*'` and restart it with `sudo systemctl restart 'actions.runner.*'`.
-- If the alert text says "Could not read runner status", `GH_PAT` is missing **Administration: read** or has expired (setup step 6).
+- If the manual External checks run says "Could not read runner status", `GH_PAT` is missing **Administration: read** or has expired (setup step 6).
 
 ---
 
