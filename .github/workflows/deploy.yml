@@ -15,18 +15,30 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Builds the two ARM64 images in parallel (one matrix leg each) on GitHub's
+  # native ARM runners, so there is no slow QEMU emulation. Docker layers are
+  # cached in the GitHub Actions cache, so steps whose inputs did not change
+  # (like `npm ci` when package-lock.json is the same) are reused, not rebuilt.
+  # gitops-update waits for BOTH legs to finish before pinning the new SHA.
   build-and-push:
     if: "!contains(github.event.head_commit.message, 'gitops/update-')"
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04-arm
     permissions:
-      contents: write
+      contents: read
       packages: write
-      pull-requests: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - image: qr-backend
+            context: ./api
+            build-args: ""
+          - image: qr-frontend
+            context: ./front-end-nextjs
+            build-args: |
+              NEXT_PUBLIC_API_BASE=/api
     steps:
       - uses: actions/checkout@v7
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
@@ -41,29 +53,22 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build & push backend (ARM64)
+      - name: Build & push ${{ matrix.image }} (ARM64)
         uses: docker/build-push-action@v7
         with:
-          context: ./api
-          file: ./api/Dockerfile
+          context: ${{ matrix.context }}
+          file: ${{ matrix.context }}/Dockerfile
           platforms: linux/arm64
           push: true
+          # Always check for a newer base image, so OS security patches are
+          # not stuck behind an old cached layer.
+          pull: true
+          build-args: ${{ matrix.build-args }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,scope=${{ matrix.image }},mode=max
           tags: |
-            ghcr.io/${{ env.OWNER_LC }}/qr-backend:latest
-            ghcr.io/${{ env.OWNER_LC }}/qr-backend:${{ github.sha }}
-
-      - name: Build & push frontend (ARM64)
-        uses: docker/build-push-action@v7
-        with:
-          context: ./front-end-nextjs
-          file: ./front-end-nextjs/Dockerfile
-          platforms: linux/arm64
-          push: true
-          build-args: |
-            NEXT_PUBLIC_API_BASE=/api
-          tags: |
-            ghcr.io/${{ env.OWNER_LC }}/qr-frontend:latest
-            ghcr.io/${{ env.OWNER_LC }}/qr-frontend:${{ github.sha }}
+            ghcr.io/${{ env.OWNER_LC }}/${{ matrix.image }}:latest
+            ghcr.io/${{ env.OWNER_LC }}/${{ matrix.image }}:${{ github.sha }}
 
   # Runs AFTER gitops-update, so Argo CD deploys the new image tags and the
   # checks below verify the release that was just built.
