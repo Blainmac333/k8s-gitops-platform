@@ -1,6 +1,6 @@
 # Alerting Runbook
 
-This document covers all 9 Grafana alerts, the outside alerts from Healthchecks.io, and common pipeline failures. For each: what it means, what to check, and how to fix it.
+This document covers all 15 Grafana alerts, the outside alerts from Healthchecks.io, and common pipeline failures. For each: what it means, what to check, and how to fix it.
 
 ---
 
@@ -181,6 +181,72 @@ kubectl get pods -A | grep kube-state-metrics
 
 ---
 
+## 10. Pi Under-Voltage
+
+**What it means:** `vcgencmd get_throttled` says the Pi's supply voltage dropped too low at some point since it booted. This is a very common cause of random crashes and SD card corruption. The flag only clears on reboot, so the alert keeps firing (and repeats every 4 hours) until then.
+
+**What to check:** `vcgencmd get_throttled` on the Pi (`0x50000` or `0x50005` = under-voltage happened). In Grafana, `rpi_throttled{flag="under_voltage_now"}` shows when it happens.
+
+**How to fix:** Use the official Raspberry Pi power supply (or one rated for the model, 5V 3A for a Pi 4, 5V 5A for a Pi 5) and a short, thick cable. Unplug power-hungry USB devices or put them on a powered hub.
+
+---
+
+## 11. Pi Throttle Check Not Running
+
+**What it means:** The 30s timer that writes the under-voltage flags (`pi/crash-logging/`) stopped, or `vcgencmd` failed. Alert 10 can't work until this is fixed.
+
+**What to check:** `systemctl status rpi-throttled.timer rpi-throttled.service`, `journalctl -u rpi-throttled.service -n 20`, `cat /var/lib/node_exporter/textfile/rpi_throttled.prom`.
+
+**How to fix:** Re-run **Actions → Monitoring → Run workflow**, which reinstalls the timer.
+
+---
+
+## 12. Pi CPU Temperature High
+
+**What it means:** The CPU has been above 75°C for 5 minutes. The Pi slows itself down at 80 to 85°C and can become unstable.
+
+**What to check:** `vcgencmd measure_temp`, and **Node CPU High** for what's causing the load.
+
+**How to fix:** Check the fan and heatsink, give the case more airflow, or move the Pi somewhere cooler.
+
+---
+
+## 13. Pi Kernel OOM Kill
+
+**What it means:** The whole Pi ran out of memory and the kernel killed a process to survive. Unlike **Pod OOMKilled**, this can hit anything, including k3s, Docker or the runner.
+
+**What to check:** `journalctl -k --since "1 hour ago" | grep -i -A5 "out of memory"` shows which process was killed and who was using the memory.
+
+**How to fix:** Same as **Node Memory High**: find the biggest memory user and add or tighten its memory limit.
+
+---
+
+## 14. Pi Swap Usage High
+
+**What it means:** More than half of swap has been in use for 10 minutes. Swapping to an SD card is very slow, so the Pi can seem frozen.
+
+**What to check:** `free -h`, `kubectl top pods -A --sort-by=memory`, `docker stats --no-stream`.
+
+**How to fix:** Same as **Node Memory High**.
+
+---
+
+## 15. Pi Kernel Errors In Logs
+
+**What it means:** The kernel logged lines that look like SD card errors (`mmc0: ... error`), filesystem errors (`EXT4-fs error`, `I/O error`) or hangs (`blocked for more than 120 seconds`, `soft lockup`). A failing SD card is a top cause of Pi freezes.
+
+**What to check:** Grafana → Explore → Loki: `{job="journal", transport="kernel"}`, or on the Pi `journalctl -k -p warning --since "1 hour ago"`.
+
+**How to fix:** Back up now (Velero covers the cluster, but not the monitoring data). If the errors repeat, replace the SD card, ideally with a good A2-rated card or an SSD over USB.
+
+---
+
+## After a Pi crash
+
+Follow [pi-crash-checklist.md](pi-crash-checklist.md): photograph the screen, then read the crashed boot's logs with `journalctl -b -1`.
+
+---
+
 ## Outside alerts (Healthchecks.io)
 
 These alerts come from [Healthchecks.io](https://healthchecks.io), not Grafana, so they still work when the Pi is down. Healthchecks.io doesn't probe websites itself; it waits for "pings". If an expected ping doesn't arrive in time, or a `/fail` ping arrives, it alerts Discord. It sends one alert when a check goes down and one when it comes back.
@@ -207,7 +273,7 @@ These alerts come from [Healthchecks.io](https://healthchecks.io), not Grafana, 
 
 The Pi stopped pinging. It has crashed, lost power, lost its network, or the timer stopped.
 
-- Can you SSH in? If not, power-cycle the Pi, then look at the logs from before the crash: `journalctl -b -1 -p warning --no-pager | tail -100`
+- Can you SSH in? If not, photograph anything on the Pi's screen, power-cycle it, then follow [pi-crash-checklist.md](pi-crash-checklist.md) to read the logs from before the crash.
 - If the Pi is up but not pinging: `systemctl status hc-heartbeat.timer hc-heartbeat.service` and `journalctl -u hc-heartbeat.service -n 20`
 - Test by hand: `sudo systemctl start hc-heartbeat.service`
 

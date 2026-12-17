@@ -58,6 +58,10 @@ services:
       - --path.procfs=/host/proc
       - --path.sysfs=/host/sys
       - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+      # Reads extra metrics written by scripts on the Pi, e.g. the under-voltage
+      # flags from pi/crash-logging/rpi-throttled.sh. The host's / is already
+      # mounted at /rootfs, so no extra volume is needed.
+      - --collector.textfile.directory=/rootfs/var/lib/node_exporter/textfile
     volumes:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro

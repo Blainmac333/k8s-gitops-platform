@@ -1,0 +1,9 @@
+# Writes the Pi's under-voltage / throttling flags for node-exporter.
+# See rpi-throttled.sh. Started every 30s by rpi-throttled.timer.
+[Unit]
+Description=Export Raspberry Pi throttle flags for Prometheus
+
+[Service]
+Type=oneshot
+# Runs as root because vcgencmd needs access to /dev/vcio.
+ExecStart=/usr/local/bin/rpi-throttled.sh

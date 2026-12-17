@@ -1,0 +1,11 @@
+# Runs rpi-throttled.service 30s after boot, then every 30s.
+[Unit]
+Description=Export Raspberry Pi throttle flags every 30s
+
+[Timer]
+OnBootSec=30s
+OnUnitActiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

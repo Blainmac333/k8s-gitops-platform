@@ -8,6 +8,8 @@ datasources:
     isDefault: true
     editable: false
   - name: Loki
+    # Fixed uid so alert rules (rules.yaml) can point at this datasource.
+    uid: loki
     type: loki
     access: proxy
     url: http://loki:3100
