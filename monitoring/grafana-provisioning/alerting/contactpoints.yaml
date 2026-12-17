@@ -6,7 +6,7 @@ contactPoints:
       - uid: discord-webhook
         type: discord
         settings:
-          url: DISCORD_WEBHOOK_URL_PLACEHOLDER
+          url: $DISCORD_WEBHOOK_URL  # from grafana.env (written by monitoring.yml)
           message: |
             {{ range .Alerts }}
             **{{ .Labels.alertname }}** — {{ .Status | toUpper }}
