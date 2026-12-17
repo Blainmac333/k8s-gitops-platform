@@ -1,4 +1,15 @@
 apiVersion: 1
+
+# Grafana can't change the uid of a datasource that already exists: it fails
+# with "data source not found" and won't start. The Loki datasource was first
+# created without a uid, so delete it here and let the list below recreate it
+# with uid "loki" (needed by the Pi Kernel Errors alert). Grafana runs deletes
+# before creates, so this is safe to leave in: it just recreates Loki on each
+# start. No dashboard points at Loki, so nothing breaks.
+deleteDatasources:
+  - name: Loki
+    orgId: 1
+
 datasources:
   - name: Prometheus
     uid: prometheus
