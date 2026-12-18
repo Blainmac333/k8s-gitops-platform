@@ -1,0 +1,36 @@
+# yamllint config: https://yamllint.readthedocs.io/en/stable/configuration.html
+# Run locally with:  pip install yamllint && yamllint .
+extends: default
+
+ignore: |
+  Kubernetes/
+  **/node_modules/
+  front-end-nextjs/.next/
+
+rules:
+  # Kubernetes manifests rarely start with "---", and multi-document files
+  # still use "---" between documents.
+  document-start: disable
+
+  # Allow both list styles ("key:\n- item" and "key:\n  - item"), as long as
+  # one file sticks to one style. Both are common in Kubernetes YAML.
+  indentation:
+    spaces: 2
+    indent-sequences: consistent
+
+  # Grafana alert queries/descriptions and some workflow shell lines are long
+  # on purpose. Report long lines, but don't fail CI on them.
+  line-length:
+    max: 160
+    level: warning
+
+  # GitHub Actions uses "on:" as a key, which yamllint would read as a
+  # boolean. Only check values, not keys.
+  truthy:
+    check-keys: false
+
+  comments:
+    min-spaces-from-content: 1
+
+  # Catches the duplicate "env:" key that once crash-looped a pod.
+  key-duplicates: enable

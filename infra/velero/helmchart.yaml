@@ -7,7 +7,7 @@ spec:
   chart: velero
   repo: https://vmware-tanzu.github.io/helm-charts
   targetNamespace: velero
-  valuesContent: |
+  valuesContent: |-
     deployNodeAgent: true
 
     initContainers:

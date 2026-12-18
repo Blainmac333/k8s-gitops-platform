@@ -6,7 +6,7 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-      
+
   # Python backend
   - package-ecosystem: "pip"
     directory: "/api"
