@@ -1,0 +1,77 @@
+name: Lint YAML
+
+# Checks every YAML file before it reaches the Pi:
+#   yamllint     - syntax, duplicate keys, indentation, style (.yamllint)
+#   kubeconform  - Kubernetes manifests are valid objects for their kind
+# Both are fast (well under a minute) and need no secrets.
+on:
+  pull_request:
+    branches:
+      - master
+  push:
+    branches:
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: lint-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  YAMLLINT_VERSION: "1.38.0"
+  KUBECONFORM_VERSION: "v0.8.0"
+  KUBECONFORM_SHA256: "9bc2bffbf71f261128533edaf912153948b7ff238f9a531ae6d34466ec287883"
+
+jobs:
+  yamllint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Install yamllint
+        run: pipx install "yamllint==${YAMLLINT_VERSION}"
+
+      # Errors fail the job. Warnings (long lines) only show as annotations.
+      - name: Run yamllint
+        run: yamllint --format github .
+
+  kubeconform:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v7
+
+      - name: Install kubeconform
+        run: |
+          set -euo pipefail
+          curl -sSLo /tmp/kubeconform.tar.gz \
+            "https://github.com/yannh/kubeconform/releases/download/${KUBECONFORM_VERSION}/kubeconform-linux-amd64.tar.gz"
+          echo "${KUBECONFORM_SHA256}  /tmp/kubeconform.tar.gz" | sha256sum -c -
+          tar -xzf /tmp/kubeconform.tar.gz -C /usr/local/bin kubeconform
+          kubeconform -v
+
+      # Only real Kubernetes manifests: k8s/ (synced by Argo), infra/
+      # (platform.yml) and the k8s objects in monitoring/. Grafana
+      # provisioning, Loki/Prometheus config, docker-compose and workflows are
+      # not Kubernetes objects, so yamllint covers those instead.
+      #
+      # Custom resources (HelmChart, Application, ClusterIssuer, MetalLB
+      # pools, Velero Schedule, Traefik Middleware, ServiceMonitor) are
+      # checked against the community CRDs-catalog schemas. -strict also
+      # fails on unknown fields, e.g. a typo like "replica:".
+      - name: Run kubeconform
+        run: |
+          kubeconform -strict -summary -output pretty \
+            -schema-location default \
+            -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' \
+            k8s/ infra/ \
+            monitoring/cadvisor-daemonset.yaml \
+            monitoring/kube-state-metrics.yaml \
+            monitoring/kube-state-metrics-nodeport.yaml \
+            monitoring/servicemonitor-kube-state-metrics.yaml

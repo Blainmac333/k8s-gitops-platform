@@ -12,7 +12,7 @@ spec:
     targetRevision: master
     path: k8s
   destination:
-    name: in-cluster          
+    name: in-cluster
     namespace: qr
   syncPolicy:
     automated:

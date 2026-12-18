@@ -35,21 +35,21 @@ spec:
             - --containerd=/run/k3s/containerd/containerd.sock
             - --containerd-namespace=k8s.io
           volumeMounts:
-            - { name: rootfs,    mountPath: /rootfs,            readOnly: true }
-            - { name: var-run,   mountPath: /var/run }                # keep general /var/run
-            - { name: k3s-contd, mountPath: /run/k3s/containerd, readOnly: true }
-            - { name: sys,       mountPath: /sys,               readOnly: true }
-            - { name: cgroup,    mountPath: /sys/fs/cgroup,     readOnly: true }
-            - { name: contd-lib, mountPath: /var/lib/containerd,readOnly: true }
-            - { name: kubelet,   mountPath: /var/lib/kubelet,   readOnly: true }
+            - {name: rootfs, mountPath: /rootfs, readOnly: true}
+            - {name: var-run, mountPath: /var/run}  # keep general /var/run
+            - {name: k3s-contd, mountPath: /run/k3s/containerd, readOnly: true}
+            - {name: sys, mountPath: /sys, readOnly: true}
+            - {name: cgroup, mountPath: /sys/fs/cgroup, readOnly: true}
+            - {name: contd-lib, mountPath: /var/lib/containerd, readOnly: true}
+            - {name: kubelet, mountPath: /var/lib/kubelet, readOnly: true}
       volumes:
-        - { name: rootfs,    hostPath: { path: "/" } }
-        - { name: var-run,   hostPath: { path: "/var/run" } }
-        - { name: k3s-contd, hostPath: { path: "/run/k3s/containerd" } }   # <— new
-        - { name: sys,       hostPath: { path: "/sys" } }
-        - { name: cgroup,    hostPath: { path: "/sys/fs/cgroup" } }
-        - { name: contd-lib, hostPath: { path: "/var/lib/containerd" } }
-        - { name: kubelet,   hostPath: { path: "/var/lib/kubelet" } }
+        - {name: rootfs, hostPath: {path: "/"}}
+        - {name: var-run, hostPath: {path: "/var/run"}}
+        - {name: k3s-contd, hostPath: {path: "/run/k3s/containerd"}}  # <— new
+        - {name: sys, hostPath: {path: "/sys"}}
+        - {name: cgroup, hostPath: {path: "/sys/fs/cgroup"}}
+        - {name: contd-lib, hostPath: {path: "/var/lib/containerd"}}
+        - {name: kubelet, hostPath: {path: "/var/lib/kubelet"}}
 ---
 apiVersion: v1
 kind: Service
