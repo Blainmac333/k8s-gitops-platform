@@ -6,9 +6,18 @@ metadata:
 spec:
   chart: velero
   repo: https://vmware-tanzu.github.io/helm-charts
+  # Pin the chart. Without a version, any change to this file made k3s
+  # upgrade to the newest chart (this happened on 2026-12-18: 12.0.x -> 12.2.6).
+  version: 12.2.6
   targetNamespace: velero
   valuesContent: |-
     deployNodeAgent: true
+
+    # No volume snapshot provider here: volumes are backed up by the node
+    # agent (file-system backup to B2). With snapshots enabled the chart
+    # creates a VolumeSnapshotLocation with an empty provider, which the
+    # Velero 1.18.2 CRDs reject, so the Helm install fails.
+    snapshotsEnabled: false
 
     initContainers:
       - name: velero-plugin-for-aws
