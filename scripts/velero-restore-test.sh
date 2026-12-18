@@ -31,9 +31,19 @@ if [[ "$BSL_PHASE" != "Available" ]]; then
   exit 1
 fi
 
+# Always delete the test namespace when the script exits (pass or fail), so
+# old velero-restore-test-* namespaces don't pile up in the cluster. The
+# backup and restore objects are pruned separately by velero-cleanup.sh.
+cleanup_ns() {
+  echo "--> Delete test namespace $NS"
+  kubectl delete ns "$NS" --ignore-not-found --wait=false || true
+}
+trap cleanup_ns EXIT
+
 # 1) Create a test namespace and a simple object to verify later
 echo "--> Create test namespace + object"
 kubectl create ns "$NS"
+kubectl label ns "$NS" "${LABEL_KEY}=${LABEL_VAL}"
 kubectl -n "$NS" create configmap demo --from-literal=foo=bar
 
 # 2) Take a Velero backup (label it so cleanup can find it)

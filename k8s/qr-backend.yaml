@@ -13,6 +13,11 @@ spec:
     metadata:
       labels:
         app: qr-backend
+      annotations:
+        # Velero file-level backup of the QR code PNGs (node agent). Without
+        # this the daily-backup only saves the PVC object, not its files,
+        # because k3s local-path volumes can't be snapshotted.
+        backup.velero.io/backup-volumes: qrs
     spec:
       containers:
         - name: qr-backend
