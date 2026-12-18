@@ -69,4 +69,18 @@ else
 fi
 
 echo
+echo "--> Deleting leftover test namespaces (velero-restore-test-*)…"
+# velero-restore-test.sh deletes its own namespace on exit; this catches any
+# left by older runs or by a run that was killed (e.g. the Pi lost power).
+mapfile -t TEST_NS < <(kubectl get ns -o name | sed -n 's#^namespace/##p' | grep '^velero-restore-test-' || true)
+if [[ ${#TEST_NS[@]} -gt 0 ]]; then
+  for N in "${TEST_NS[@]}"; do
+    echo "Deleting namespace: $N"
+    kubectl delete ns "$N" --ignore-not-found --wait=false || true
+  done
+else
+  echo "No leftover test namespaces."
+fi
+
+echo
 echo "Cleanup complete ✅"

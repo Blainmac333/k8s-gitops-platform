@@ -133,6 +133,7 @@ kubectl exec -n <namespace> <pod-name> -- df -h  # check from inside the pod
 **How to fix:**
 - Identify which PVC is full from the alert labels
 - Delete old data inside the volume if possible (logs, temp files, old DB records)
+- For `qrs-pvc` (QR code PNGs): the `qr-cleanup` CronJob (`k8s/qr-cleanup.yaml`) deletes codes not regenerated in 30 days every Sunday 04:30 UTC, only after checking the newest `daily-backup` holds the volume. Check its last run with `kubectl -n qr get jobs` and `kubectl -n qr logs job/<name>`; run it now with `kubectl -n qr create job qr-cleanup-manual --from=cronjob/qr-cleanup`. An `ABORT` line means the backup check failed and nothing was deleted
 - If it's a database PV, run a cleanup query or archive old rows
 - If the workload genuinely needs more space, resize the PVC (requires the StorageClass to support expansion)
 
