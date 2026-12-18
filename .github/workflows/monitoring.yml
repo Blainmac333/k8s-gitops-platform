@@ -247,6 +247,42 @@ jobs:
                     | select(.labels.job=="velero" or .labels.job=="cadvisor-k8s")
                     | "\(.labels.job)\t\(.health)\t\(.discoveredLabels.__address__)\t\(.lastError)"'
 
+      # Loki has no config hot-reload, and `compose up -d` doesn't notice a
+      # changed file inside a mounted folder, so restart it to load
+      # monitoring/loki/config.yaml. Alloy retries pushes during the restart,
+      # so no logs are lost. Runs before the Alloy step.
+      - name: Ensure Loki picked up loki/config.yaml (restart + retention check)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker restart loki
+
+          # The Loki image has no curl/wget, so curl from a throwaway container
+          # in Loki's network namespace. Loki takes ~15s to be ready.
+          lcurl() { docker run --rm --network container:loki curlimages/curl:8.8.0 -sf "$@"; }
+          READY_TIMEOUT=90
+          ready=false
+          for i in $(seq 1 "$READY_TIMEOUT"); do
+            if lcurl http://localhost:3100/ready >/dev/null 2>&1; then
+              echo "✅ Loki ready after ${i}s"
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then
+            echo "❌ Loki not ready after ${READY_TIMEOUT}s"
+            docker logs --tail 50 loki || true
+            exit 1
+          fi
+
+          CFG=$(lcurl http://localhost:3100/config)
+          echo "$CFG" | grep -E '^\s*(retention_enabled|retention_period):' || true
+          echo "$CFG" | grep -qE '^\s*retention_enabled: true' \
+            || { echo "❌ Loki retention is not enabled"; exit 1; }
+          echo "✅ Loki retention enabled"
+          echo "Loki data volume size: $(sudo du -sh "$(docker volume inspect -f '{{.Mountpoint}}' "$(docker inspect loki -f '{{range .Mounts}}{{if eq .Destination "/loki"}}{{.Name}}{{end}}{{end}}')")" 2>/dev/null | cut -f1 || echo unknown)"
+
       - name: Ensure Alloy picked up alloy-config.alloy (reload + sanity)
         shell: bash
         run: |

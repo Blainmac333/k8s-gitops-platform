@@ -1,3 +1,14 @@
+# Log rotation for every container below. Docker's default json-file driver
+# never rotates, so container logs in /var/lib/docker/containers grew forever.
+# Each container keeps at most 3 x 10 MB. Stays json-file (not "local") because
+# Alloy tails these *.log files and ships them to Loki, which keeps the history.
+# Changing this recreates the containers on the next `docker compose up -d`.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   proxy:
     image: caddy:2
@@ -12,6 +23,7 @@ services:
       - ./cv-site:/srv/cv:ro
       - /etc/caddy/certs:/etc/caddy/certs:ro
     restart: unless-stopped
+    logging: *default-logging
 
   # ---------- Monitoring stack ----------
   prometheus:
@@ -34,6 +46,7 @@ services:
       - ./monitoring:/etc/prometheus:ro
       - prom-data:/prometheus
     restart: unless-stopped
+    logging: *default-logging
 
   grafana:
     image: grafana/grafana:13.4.0
@@ -48,6 +61,7 @@ services:
     depends_on:
       - prometheus
     restart: unless-stopped
+    logging: *default-logging
 
   node-exporter:
     image: prom/node-exporter:v1.13.1
@@ -67,6 +81,7 @@ services:
       - /sys:/host/sys:ro
       - /:/rootfs:ro
     restart: unless-stopped
+    logging: *default-logging
 
   cadvisor:
     image: gcr.io/cadvisor/cadvisor:v0.55.1
@@ -81,16 +96,22 @@ services:
       - /var/lib/docker/:/var/lib/docker:ro
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
     restart: unless-stopped
+    logging: *default-logging
 
   loki:
     image: grafana/loki:3.7.11
     container_name: loki
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "3100:3100"
     volumes:
+      # Whole folder, not the single file: git replaces the file (new inode) on
+      # every update and a single-file mount would keep the old one.
+      # config.yaml sets 31-day retention; the image's default has none.
+      - ./monitoring/loki:/etc/loki:ro
       - loki-data:/loki
-    command: -config.file=/etc/loki/local-config.yaml
+    command: -config.file=/etc/loki/config.yaml
 
   alloy:
     image: grafana/alloy:v1.23.0
@@ -109,6 +130,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - alloy-data:/var/lib/alloy/data
     restart: unless-stopped
+    logging: *default-logging
 
 volumes:
   prom-data:
