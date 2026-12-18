@@ -6,7 +6,7 @@
 Secret (plain) --kubeseal--> SealedSecret (encrypted, in git) --Argo CD--> controller --> Secret (in cluster)
 ```
 
-The controller is installed by the **Platform** workflow from `infra/sealed-secrets/helmchart.yaml` (chart 2.22.0, controller 0.41.2) into `kube-system`. The same workflow installs the `kubeseal` CLI on the Pi.
+The controller is installed by the **Platform** workflow from `infra/sealed-secrets/helmchart.yaml` (chart 2.22.0, controller 0.41.2, downloaded from the GitHub release) into `kube-system`. The same workflow installs the `kubeseal` CLI on the Pi.
 
 ## Which secrets move
 
@@ -90,6 +90,8 @@ kubectl -n kube-system rollout restart deployment/sealed-secrets-controller
 ```
 
 ## Troubleshooting
+
+- Controller never appears: `kubectl -n kube-system logs job/helm-install-sealed-secrets --tail=40` shows why Helm failed (for example the chart download).
 
 - `kubectl -n qr describe sealedsecret ghcr-creds` shows the controller's events.
 - **"already exists and is not managed by SealedSecret"**: the live Secret wasn't marked. Run `kubectl -n qr annotate secret ghcr-creds sealedsecrets.bitnami.com/managed=true`.

@@ -6,11 +6,12 @@ metadata:
 spec:
   # Sealed Secrets controller: decrypts SealedSecret objects committed to git
   # into normal Kubernetes Secrets. See docs/sealed-secrets.md.
-  chart: sealed-secrets
-  repo: https://bitnami-labs.github.io/sealed-secrets
-  # Pinned: any edit to this file re-runs Helm, and an unpinned chart would
-  # upgrade to whatever is newest at that moment.
-  version: 2.22.0  # controller 0.41.2
+  # The chart is fetched straight from the project's GitHub release, not from
+  # a Helm repo: https://bitnami-labs.github.io/sealed-secrets now returns 404
+  # (the project moved to bitnami.github.io). A release URL never changes.
+  # Pinned: the version is in the URL (chart 2.22.0 = controller 0.41.2). Any
+  # edit to this file re-runs Helm, so an unpinned chart would upgrade itself.
+  chart: https://github.com/bitnami-labs/sealed-secrets/releases/download/helm-v2.22.0/sealed-secrets-2.22.0.tgz
   targetNamespace: kube-system
   valuesContent: |-
     # kubeseal looks for a controller called "sealed-secrets-controller" in
