@@ -14,7 +14,7 @@ The controller is installed by the **Platform** workflow from `infra/sealed-secr
 |---|---|---|
 | `qr/ghcr-creds` | Done: `k8s/qr-ghcr-creds-sealed.yaml` (Argo CD) | Re-sealed the current value |
 | `velero/velero-credentials` | Done: `infra/velero/velero-credentials-sealed.yaml` (Platform workflow) | Re-sealed the current value |
-| Argo CD admin password (`argocd/argocd-secret`) | Yes (last) | **New password**: the old hash is in git history |
+| Argo CD admin password (`argocd/argocd-secret`) | Done: `infra/argocd/argocd-secret-sealed.yaml` (Platform workflow), sealed with `scripts/seal-argocd-secret.sh` | **New password**: the old hash is in git history |
 | cert-manager keys/certs, service-account tokens, Helm release secrets | No | Created automatically |
 | `grafana.env`, Healthchecks key, cloudflared credentials | No | Docker Compose on the Pi, not Kubernetes |
 | CI-only Actions secrets (`GH_PAT`, Terraform, Claude) | No | Only used by GitHub Actions |

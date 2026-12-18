@@ -187,6 +187,27 @@ jobs:
           echo "✅ Argo CD core is Ready."
 
 
+      # argocd-secret is sealed in git; the chart no longer creates it.
+      - name: Apply Argo CD admin secret (SealedSecret)
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubectl apply -f infra/argocd/argocd-secret-sealed.yaml
+
+          echo "Waiting for the controller to unseal argocd-secret..."
+          for i in {1..30}; do
+            SYNCED=$(kubectl -n argocd get sealedsecret argocd-secret \
+              -o jsonpath='{.status.conditions[?(@.type=="Synced")].status}' 2>/dev/null || echo "")
+            [[ "$SYNCED" == "True" ]] && break
+            sleep 2
+          done
+          if [[ "$SYNCED" != "True" ]]; then
+            echo "❌ argocd-secret SealedSecret not synced:"
+            kubectl -n argocd describe sealedsecret argocd-secret | tail -n 20 || true
+            exit 1
+          fi
+          echo "✅ argocd-secret unsealed."
+
       - name: Create/Update Argo CD Application for qr
         run: |
           set -e
