@@ -99,7 +99,7 @@ jobs:
           ignore-unfixed: true
 
       - name: Upload API scan results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v4.39.6
+        uses: github/codeql-action/upload-sarif@v4.39.7
         if: always() && steps.scan-api.outcome != 'skipped'
         # Reporting only: a Security tab upload problem must never fail the
         # required build-and-scan check (the gate step above does that).
@@ -141,7 +141,7 @@ jobs:
           ignore-unfixed: true
 
       - name: Upload Frontend scan results to GitHub Security tab
-        uses: github/codeql-action/upload-sarif@v4.39.6
+        uses: github/codeql-action/upload-sarif@v4.39.7
         if: always() && steps.scan-frontend.outcome != 'skipped'
         # Reporting only: a Security tab upload problem must never fail the
         # required build-and-scan check (the gate step above does that).
