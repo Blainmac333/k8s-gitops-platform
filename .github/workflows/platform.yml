@@ -202,25 +202,23 @@ jobs:
           kubectl get ns velero >/dev/null 2>&1 || kubectl create ns velero
           kubectl apply -f infra/velero/namespace.yaml
 
-          # Credentials Secret (from GitHub Actions secrets)
-          kubectl -n velero apply -f - <<EOF
-          apiVersion: v1
-          kind: Secret
-          metadata:
-            name: velero-credentials
-          type: Opaque
-          stringData:
-            cloud: |
-              [default]
-              aws_access_key_id = ${B2_KEY_ID}
-              aws_secret_access_key = ${B2_APP_KEY}
-          EOF
+          # Credentials: the B2 key is a SealedSecret in git (docs/sealed-secrets.md).
+          # The controller decrypts it into the velero-credentials Secret.
+          kubectl apply -f infra/velero/velero-credentials-sealed.yaml
 
-          # Quick sanity: both keys must be non-empty
-          test -n "${B2_KEY_ID}" && test -n "${B2_APP_KEY}" || { echo "❌ Missing Backblaze secrets"; exit 1; }
-        env:
-          B2_KEY_ID: ${{ secrets.B2_KEY_ID }}
-          B2_APP_KEY: ${{ secrets.B2_APP_KEY }}
+          echo "Waiting for the controller to unseal velero-credentials..."
+          for i in {1..30}; do
+            SYNCED=$(kubectl -n velero get sealedsecret velero-credentials \
+              -o jsonpath='{.status.conditions[?(@.type=="Synced")].status}' 2>/dev/null || echo "")
+            [[ "$SYNCED" == "True" ]] && break
+            sleep 2
+          done
+          if [[ "$SYNCED" != "True" ]]; then
+            echo "❌ velero-credentials SealedSecret not synced:"
+            kubectl -n velero describe sealedsecret velero-credentials | tail -n 20 || true
+            exit 1
+          fi
+          echo "✅ velero-credentials unsealed."
 
       - name: Install/upgrade Velero via HelmChart (fail-soft on B2 caps)
         shell: bash
@@ -293,8 +291,9 @@ jobs:
             echo "❌ BackupStorageLocation not Available. Details:"
             kubectl -n velero get backupstoragelocation -o wide || true
             kubectl -n velero describe backupstoragelocation default || true
+            # Only names and sizes: "-o yaml" would print the B2 key into the public log.
             echo "Secret present?"
-            kubectl -n velero get secret velero-credentials -o yaml || true
+            kubectl -n velero describe secret velero-credentials || true
             exit 1
           fi
 
