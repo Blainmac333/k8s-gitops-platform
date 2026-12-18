@@ -42,56 +42,28 @@ Newer Grafana images use `grafana cli` (two words). The older `grafana-cli` bina
 
 ### How credentials are set
 
-ArgoCD's admin password is set via a **bcrypt hash** stored directly in the Helm chart values at `infra/argocd/helmchart.yaml`. This means the password is defined in Git (as a hash, not plaintext) and survives any redeployment.
+The admin password lives in `argocd/argocd-secret`, which is stored in git as a **SealedSecret** (`infra/argocd/argocd-secret-sealed.yaml`) and applied by the **Platform** workflow. The Argo CD chart does not create this secret (`configs.secret.createSecret: false`), and the live secret carries `helm.sh/resource-policy: keep` so Helm never deletes it.
 
-**File:** `infra/argocd/helmchart.yaml`
-```yaml
-configs:
-  secret:
-      argocdServerAdminPassword: "$2a$10$..."   # bcrypt hash of the password
-      argocdServerAdminPasswordMtime: "YYYY-MM-DDT00:00:00Z"
-```
-
-The plaintext password is stored only in your password manager. The bcrypt hash is safe to commit.
+The plaintext password is stored only in your password manager. Before December 2026 the bcrypt hash sat in `helmchart.yaml`; that hash is still in git history, so that old password must never be reused.
 
 ### Changing the password
 
-1. Generate a new bcrypt hash on the Pi:
+1. Save the new password in your password manager.
+2. On the Pi, from a checkout of this repo (`sudo apt install apache2-utils` first if `htpasswd` is missing):
    ```bash
-   sudo apt install apache2-utils   # if not already installed
-   htpasswd -nbBC 10 "" YOUR_NEW_PASSWORD | tr -d ':\n' | sed 's/$2y/$2a/'
+   scripts/seal-argocd-secret.sh argocd-secret-sealed.yaml
    ```
-2. Copy the output (starts with `$2a$10$...`).
-3. Create a new branch and update `infra/argocd/helmchart.yaml`:
-   - Replace the `argocdServerAdminPassword` value with the new hash.
-   - Update `argocdServerAdminPasswordMtime` to today's date.
-4. Commit, push, and open a PR. After merge, Argo CD will sync and apply the new password automatically.
-
-### Recovering a lost password
-
-If the current hash in `helmchart.yaml` is unknown or you are locked out:
-
-1. Generate a new bcrypt hash as above using your desired password.
-2. Update `helmchart.yaml` with the new hash and today's timestamp via a PR.
-3. After the PR merges and Argo CD syncs, log in with the new password.
-
-Alternatively, recover the current password directly from the cluster (only works if `argocd-initial-admin-secret` still exists):
-```bash
-kubectl get secret argocd-initial-admin-secret -n argocd \
-  -o jsonpath="{.data.password}" | base64 -d && echo
-```
-This secret is often deleted after first login, so it may not be present.
+   It asks for the password twice, keeps the other keys (such as `server.secretkey`), and seals the result.
+3. Replace `infra/argocd/argocd-secret-sealed.yaml` with the new file in a PR. After the merge, Platform applies it and the new password works straight away.
 
 ### Emergency reset directly on the Pi
 
-If the UI password is unknown, generate and apply a temporary password directly on the Pi. Run this as one uninterrupted shell session:
+If you are locked out, patch the live secret, then make it permanent with step 2-3 above (otherwise the next Platform run puts the sealed password back):
 
 ```bash
 read -rsp "Enter temporary Argo CD password: " ARGO_PWD
 echo
-HASH=$(htpasswd -nbBC 10 "" "$ARGO_PWD" \
-   | cut -d: -f2- \
-   | sed 's/^\$2y/\$2a/')
+HASH=$(printf '%s' "$ARGO_PWD" | htpasswd -niBC 10 "" | tr -d ':\n' | sed 's/^\$2y/\$2a/')
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 kubectl -n argocd patch secret argocd-secret \
@@ -103,14 +75,7 @@ kubectl -n argocd rollout status deployment/argo-cd-argocd-server --timeout=600s
 unset ARGO_PWD HASH
 ```
 
-Log in with username `admin`. The Argo CD server deployment is named `argo-cd-argocd-server` in this cluster. A live secret patch can be overwritten by Helm/GitOps, so replace the hash in `infra/argocd/helmchart.yaml`, update the mtime, and merge that change after confirming the login works.
-
-Common mistakes:
-
-- `read -rsp "..." ARGO_PWD` uses the text in quotes as the prompt; type the password after the prompt appears.
-- The Helm chart keys must be `argocdServerAdminPassword` and `argocdServerAdminPasswordMtime`. The shorter `argoAdminPassword` names are ignored.
-
----
+Log in with username `admin`. The Argo CD server deployment is named `argo-cd-argocd-server` in this cluster. Note that the Sealed Secrets controller may also put the sealed value back when it next resyncs, so seal the new password soon.
 
 ## GHCR image pull token
 
@@ -174,7 +139,7 @@ The Healthchecks.io project ping key. `monitoring.yml` writes it to `/etc/defaul
 |----------|----------------------------|-------------------------------|-------------------|
 | Grafana  | `GRAFANA_ADMIN_PASSWORD` Actions secret → `grafana.env` on Pi | Actions secret, run Monitoring | No |
 | Discord webhook | `DISCORD_WEBHOOK_URL` Actions secret → `grafana.env` on Pi | Actions secret, run Monitoring | No |
-| Argo CD  | bcrypt hash in `helmchart.yaml` | PR to update the hash    | No (hash only)    |
+| Argo CD  | SealedSecret `infra/argocd/argocd-secret-sealed.yaml` | Seal a new one on the Pi, PR | No (encrypted) |
 | GHCR pull | `GHCR_READ_TOKEN` Actions secret → `qr/ghcr-creds` | Actions secret + live secret | No |
 | GitHub automation | `GH_PAT` (Actions **and** Dependabot secret) | Both secret stores | No |
 | Healthchecks.io | `HEALTHCHECKS_PING_KEY` Actions secret → `/etc/default/hc-heartbeat` | Actions secret, run Monitoring | No |

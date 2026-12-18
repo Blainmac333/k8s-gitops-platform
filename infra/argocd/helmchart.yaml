@@ -43,8 +43,10 @@ spec:
 
     configs:
       secret:
-        argocdServerAdminPassword: "$2a$10$OdN0FJgvxxPXv/ndyuGBUez/bOMPi92MNDyC/TMMBAwfb0fcbRVgC"
-        argocdServerAdminPasswordMtime: "2026-09-25T00:00:00Z"
+        # argocd-secret (admin password, server key) is a SealedSecret in
+        # infra/argocd/argocd-secret-sealed.yaml, applied by the Platform
+        # workflow. See docs/sealed-secrets.md.
+        createSecret: false
       params:
         server.insecure: "true"
       cm:
