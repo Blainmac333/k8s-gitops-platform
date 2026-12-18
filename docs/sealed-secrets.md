@@ -12,8 +12,8 @@ The controller is installed by the **Platform** workflow from `infra/sealed-secr
 
 | Secret | Moves? | Value |
 |---|---|---|
-| `qr/ghcr-creds` | Yes (first) | Re-seal the current value |
-| `velero/velero-credentials` | Yes (next) | Re-seal the current value |
+| `qr/ghcr-creds` | Done: `k8s/qr-ghcr-creds-sealed.yaml` (Argo CD) | Re-sealed the current value |
+| `velero/velero-credentials` | Done: `infra/velero/velero-credentials-sealed.yaml` (Platform workflow) | Re-sealed the current value |
 | Argo CD admin password (`argocd/argocd-secret`) | Yes (last) | **New password**: the old hash is in git history |
 | cert-manager keys/certs, service-account tokens, Helm release secrets | No | Created automatically |
 | `grafana.env`, Healthchecks key, cloudflared credentials | No | Docker Compose on the Pi, not Kubernetes |
