@@ -51,3 +51,11 @@ updates:
     ignore:
       - dependency-name: "node"
         update-types: ["version-update:semver-major"]
+
+  # Monitoring stack on the Pi (docker-compose). Images are pinned to exact
+  # versions so an app deploy never upgrades Grafana/Loki/etc. by surprise;
+  # Dependabot proposes the bumps as PRs instead.
+  - package-ecosystem: "docker-compose"
+    directory: "/"
+    schedule:
+      interval: "weekly"

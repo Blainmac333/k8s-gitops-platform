@@ -23,8 +23,14 @@ jobs:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Merges made with GITHUB_TOKEN do not trigger other workflows, so
+      # deploy.yml never ran for Dependabot merges. Enabling auto-merge with a
+      # PAT makes the merge count as the PAT owner's push, which triggers the
+      # deploy. GH_PAT must be stored as a *Dependabot* secret (Settings >
+      # Secrets and variables > Dependabot); Actions secrets are not visible to
+      # Dependabot-triggered runs.
       - name: Enable auto-merge
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GH_PAT }}

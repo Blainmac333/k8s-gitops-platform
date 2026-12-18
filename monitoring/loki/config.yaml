@@ -1,0 +1,54 @@
+# Loki config for the docker-compose stack on the Pi.
+# Mounted at /etc/loki by docker-compose.yml (replaces the image's built-in
+# local-config.yaml, which has no retention, so logs grew forever).
+#
+# Everything above `compactor` is copied unchanged from the image's default
+# config. Do NOT change schema_config: Loki reads existing data with it, and a
+# different schema/prefix/period would make old logs unreadable.
+
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2020-10-24
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+ruler:
+  alertmanager_url: http://localhost:9093
+
+# ---------- Retention ----------
+# The compactor deletes chunks older than retention_period. Without
+# retention_enabled it only compacts the index and never deletes anything.
+compactor:
+  working_directory: /loki/compactor
+  compaction_interval: 10m
+  retention_enabled: true
+  # Chunks marked for deletion are removed this long after being marked.
+  retention_delete_delay: 2h
+  # Required when retention is enabled (stores delete requests on disk).
+  delete_request_store: filesystem
+
+limits_config:
+  # 31 days. Long enough to look back at the last Pi crash and for the
+  # "3x yesterday" error-spike alerts, short enough not to fill the NVMe.
+  retention_period: 744h

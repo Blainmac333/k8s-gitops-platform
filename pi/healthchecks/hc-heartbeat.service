@@ -1,0 +1,19 @@
+# Runs hc-checks (pi/healthchecks/hc-checks.sh), which reports the Pi
+# heartbeat, the site and the runner to Healthchecks.io. Run every 5 minutes by
+# hc-heartbeat.timer. If the Pi crashes, loses power or loses its internet
+# connection, the pings stop and Healthchecks.io alerts Discord.
+#
+# The ping key is a secret, so it is not in git. The Monitoring workflow writes
+# it to /etc/default/hc-heartbeat (root only) from the HEALTHCHECKS_PING_KEY
+# Actions secret.
+[Unit]
+Description=Healthchecks.io checks for the Pi (heartbeat, site, runner)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/default/hc-heartbeat
+# Run as a throwaway unprivileged user; it only needs the network.
+DynamicUser=yes
+ExecStart=/usr/local/bin/hc-checks

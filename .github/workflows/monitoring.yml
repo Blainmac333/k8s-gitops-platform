@@ -1,0 +1,348 @@
+name: Monitoring (docker-compose stack on Pi)
+
+# Grafana, Prometheus, Loki, Alloy, node-exporter, cAdvisor and the Caddy proxy
+# run with docker-compose from ~/apps/devops-qr on the Pi. Split out of
+# deploy.yml so app pushes don't restart them. Runs when their files change,
+# or on demand.
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - "monitoring/**"
+      - "docker-compose.yml"
+      - "Caddyfile"
+      - "pi/**"
+      - ".github/workflows/monitoring.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: monitoring-pi
+  cancel-in-progress: false
+
+jobs:
+  monitoring:
+    runs-on: [self-hosted, Linux, ARM64]
+    permissions:
+      contents: read
+    steps:
+      - name: Sync repo files on Pi
+        run: |
+          set -e
+          cd ~/apps/devops-qr
+          if [ -d .git ]; then
+            git config --global --add safe.directory "$(pwd)" || true
+            git fetch --all
+            git reset --hard origin/master
+          else
+            echo "WARNING: ~/apps/devops-qr is not a git repo. Skipping sync."
+          fi
+
+      # Outside alerting: a systemd timer reports the Pi heartbeat, the site and
+      # the runner to Healthchecks.io every 5 min.
+      # If the Pi dies the pings stop and Healthchecks.io alerts Discord, which
+      # the monitoring stack on the Pi can't do for its own outage.
+      # Runs early so a later failing step can't stop the heartbeat installing.
+      - name: Install Healthchecks.io heartbeat timer
+        shell: bash
+        env:
+          HC_PING_KEY: ${{ secrets.HEALTHCHECKS_PING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${HC_PING_KEY:-}" ]; then
+            echo "::warning::HEALTHCHECKS_PING_KEY secret not set; skipping heartbeat install."
+            exit 0
+          fi
+          cd ~/apps/devops-qr
+
+          # Secret goes in a root-only file, never in git or the unit file.
+          printf 'HC_PING_KEY=%s\n' "$HC_PING_KEY" \
+            | sudo install -m 600 -o root -g root /dev/stdin /etc/default/hc-heartbeat
+
+          sudo install -m 755 pi/healthchecks/hc-checks.sh /usr/local/bin/hc-checks
+          sudo install -m 644 pi/healthchecks/hc-heartbeat.service /etc/systemd/system/
+          sudo install -m 644 pi/healthchecks/hc-heartbeat.timer /etc/systemd/system/
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now hc-heartbeat.timer
+
+          # Run the checks once now so a broken key or slug fails this step.
+          if ! sudo systemctl start hc-heartbeat.service; then
+            journalctl -u hc-heartbeat.service -n 20 --no-pager || true
+            exit 1
+          fi
+          systemctl list-timers hc-heartbeat.timer --no-pager
+          echo "✅ Healthchecks pings sent; timer active"
+
+      # Crash logging (see docs/pi-crash-checklist.md):
+      # 1. Persistent journal, so `journalctl -b -1` shows the logs from before
+      #    a crash. Kernel messages (what the Pi prints on its screen) are in it.
+      # 2. A 30s timer that writes the Pi's under-voltage/throttle flags for
+      #    node-exporter's textfile collector.
+      # Runs before `compose up` so node-exporter finds the textfile folder.
+      # Deliberately no hardware watchdog yet: an automatic reboot would hide
+      # the crash we want to see.
+      - name: Install crash logging (persistent journal + throttle check)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd ~/apps/devops-qr/pi/crash-logging
+
+          echo "→ Persistent journald"
+          sudo install -d -m 755 /etc/systemd/journald.conf.d
+          sudo install -m 644 90-persistent-journal.conf /etc/systemd/journald.conf.d/
+          sudo install -d -m 2755 -o root -g systemd-journal /var/log/journal
+          sudo systemd-tmpfiles --create --prefix /var/log/journal
+          sudo systemctl restart systemd-journald
+          # Move what is in RAM so far onto disk.
+          sudo journalctl --flush
+
+          echo "---- effective journald settings ----"
+          sudo systemd-analyze cat-config systemd/journald.conf | grep -Ev '^\s*(#|$)'
+          MID=$(cat /etc/machine-id)
+          if [ -d "/var/log/journal/$MID" ]; then
+            echo "✅ Journal is on disk at /var/log/journal/$MID"
+          else
+            echo "❌ /var/log/journal/$MID missing, journal still in RAM"; exit 1
+          fi
+          journalctl --disk-usage
+          echo "Boots on record (only this one until the next reboot):"
+          journalctl --list-boots --no-pager | tail -5
+
+          echo "→ Throttle flags for node-exporter"
+          sudo install -d -m 755 /var/lib/node_exporter/textfile
+          sudo install -m 755 rpi-throttled.sh /usr/local/bin/rpi-throttled.sh
+          sudo install -m 644 rpi-throttled.service rpi-throttled.timer /etc/systemd/system/
+          sudo systemctl daemon-reload
+          sudo systemctl enable --now rpi-throttled.timer
+          sudo systemctl start rpi-throttled.service
+          cat /var/lib/node_exporter/textfile/rpi_throttled.prom
+          grep -q '^rpi_throttled_check_ok 1' /var/lib/node_exporter/textfile/rpi_throttled.prom \
+            || echo "::warning::vcgencmd get_throttled could not be read; the under-voltage alert won't work."
+
+          # With nobody logged in, the screen may go blank after a while, and a
+          # frozen Pi can't wake it. consoleblank=0 keeps crash text visible.
+          echo "Console blanking (0 = never): $(cat /sys/module/kernel/parameters/consoleblank 2>/dev/null || echo unknown)s"
+
+      # --- keep provisioning dirs clean on every deploy ---
+      - name: Remove untracked provisioning files
+        run: |
+          set -e
+          cd ~/apps/devops-qr
+          git clean -fd monitoring/grafana-provisioning/datasources
+          git clean -fd monitoring/grafana-provisioning/dashboards
+          git clean -fd monitoring/grafana-provisioning/alerting
+
+      - name: Guard Grafana datasource provisioning
+        run: |
+          set -e
+          cd ~/apps/devops-qr/monitoring/grafana-provisioning/datasources
+          echo "Files:"; ls -1
+          CNT_FILES=$(ls -1 *.y*ml 2>/dev/null | wc -l | xargs)
+          [ "$CNT_FILES" -eq 1 ] || { echo "Expected exactly one datasource YAML, found $CNT_FILES"; exit 1; }
+          CNT_DEF=$(grep -Rsc --include='*.y*ml' '^ *isDefault: *true' . | awk -F: '{s+=$2} END{print s+0}')
+          [ "$CNT_DEF" -eq 1 ] || { echo "Expected exactly one isDefault:true, found $CNT_DEF"; exit 1; }
+
+      # grafana.env is untracked, so `git reset --hard` (here or in the Velero
+      # workflows) never touches it. Grafana fills $DISCORD_WEBHOOK_URL into
+      # contactpoints.yaml from this environment when it loads provisioning.
+      - name: Write grafana.env from secrets
+        run: |
+          set -e
+          cd ~/apps/devops-qr
+          umask 077
+          cat > grafana.env <<'EOF'
+          GF_SECURITY_ADMIN_USER=admin
+          GF_SECURITY_ADMIN_PASSWORD=${{ secrets.GRAFANA_ADMIN_PASSWORD }}
+          GF_SERVER_ROOT_URL=https://grafana.blainweb.com
+          DISCORD_WEBHOOK_URL=${{ secrets.DISCORD_WEBHOOK_URL }}
+          EOF
+          chmod 600 grafana.env
+
+      - name: Pull and restart stack on Pi (Docker services like Grafana)
+        run: |
+          set -e
+          cd ~/apps/devops-qr
+          if command -v docker-compose >/dev/null 2>&1; then
+            docker-compose pull
+            docker-compose up -d
+          else
+            docker compose pull
+            docker compose up -d
+          fi
+          docker image prune -f || true
+
+      - name: Restart Grafana to pick up provisioning
+        run: docker restart grafana || true
+
+      - name: Ensure Prometheus picked up prometheus.yml (hot-reload + sanity)
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST_FILE=/home/blain/apps/devops-qr/monitoring/prometheus.yml
+
+          echo "---- host prometheus.yml grep ----"
+          # Accept optional quotes and any whitespace
+          grep -En "job_name:[[:space:]]*['\"]?velero['\"]?" "$HOST_FILE" \
+            || { echo "❌ velero job missing in host file"; exit 1; }
+          grep -En "job_name:[[:space:]]*['\"]?cadvisor-k8s['\"]?" "$HOST_FILE" \
+            || { echo "❌ cadvisor-k8s job missing in host file"; exit 1; }
+
+          PROM=$(docker ps --format '{{.Names}}' | grep -i prometheus | head -n1 || true)
+          [ -n "$PROM" ] || { echo "❌ no running Prometheus container found"; exit 1; }
+
+          # docker-compose.yml mounts the whole monitoring/ folder, so the
+          # container already sees the new prometheus.yml. Wait until it's
+          # ready (it may have just been recreated by `compose up`), check the
+          # config, then hot-reload it. No restart, so no scrape gap.
+          READY_TIMEOUT=60
+          ready=false
+          for i in $(seq 1 "$READY_TIMEOUT"); do
+            if docker exec "$PROM" wget -qO- 'http://localhost:9090/-/ready' >/dev/null 2>&1; then
+              echo "✅ Prometheus ready after ${i}s"
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then
+            echo "❌ Prometheus not ready after ${READY_TIMEOUT}s"
+            docker logs --tail 50 "$PROM" || true
+            exit 1
+          fi
+
+          echo "→ Validate config with promtool"
+          docker exec "$PROM" promtool check config /etc/prometheus/prometheus.yml
+
+          # Needs --web.enable-lifecycle (set in docker-compose.yml).
+          echo "→ Hot-reload Prometheus config"
+          docker exec "$PROM" wget -qO- --post-data='' 'http://localhost:9090/-/reload'
+
+          RELOAD_OK=$(docker exec "$PROM" wget -qO- 'http://localhost:9090/api/v1/query?query=prometheus_config_last_reload_successful' \
+            | jq -r '.data.result[0].value[1]')
+          if [ "$RELOAD_OK" != "1" ]; then
+            echo "❌ Prometheus reports the last config reload failed"
+            docker logs --tail 50 "$PROM" || true
+            exit 1
+          fi
+          echo "✅ Prometheus config reloaded"
+
+          echo "---- container prometheus.yml grep ----"
+          docker exec "$PROM" sh -lc "grep -En \"job_name:[[:space:]]*['\\\"]?velero['\\\"]?\" /etc/prometheus/prometheus.yml || echo '❌ velero job not found inside container'"
+          docker exec "$PROM" sh -lc "grep -En \"job_name:[[:space:]]*['\\\"]?cadvisor-k8s['\\\"]?\" /etc/prometheus/prometheus.yml || echo '❌ cadvisor-k8s job not found inside container'"
+
+          echo "---- crash-logging metrics (from node-exporter) ----"
+          for q in 'rpi_throttled_check_ok' 'max(node_thermal_zone_temp)' 'node_vmstat_oom_kill'; do
+            for i in $(seq 1 10); do
+              v=$(docker exec "$PROM" wget -qO- "http://localhost:9090/api/v1/query?query=$(jq -rn --arg q "$q" '$q|@uri')" \
+                | jq -r '.data.result[0].value[1] // empty')
+              [ -n "$v" ] && break
+              sleep 3
+            done
+            echo "$q = ${v:-MISSING}"
+          done
+
+          echo "---- active targets ----"
+          docker exec "$PROM" wget -qO- 'http://localhost:9090/api/v1/targets' \
+            | jq -r '.data.activeTargets[]
+                    | select(.labels.job=="velero" or .labels.job=="cadvisor-k8s")
+                    | "\(.labels.job)\t\(.health)\t\(.discoveredLabels.__address__)\t\(.lastError)"'
+
+      # Loki has no config hot-reload, and `compose up -d` doesn't notice a
+      # changed file inside a mounted folder, so restart it to load
+      # monitoring/loki/config.yaml. Alloy retries pushes during the restart,
+      # so no logs are lost. Runs before the Alloy step.
+      - name: Ensure Loki picked up loki/config.yaml (restart + retention check)
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker restart loki
+
+          # The Loki image has no curl/wget, so curl from a throwaway container
+          # in Loki's network namespace. Loki takes ~15s to be ready.
+          lcurl() { docker run --rm --network container:loki curlimages/curl:8.8.0 -sf "$@"; }
+          READY_TIMEOUT=90
+          ready=false
+          for i in $(seq 1 "$READY_TIMEOUT"); do
+            if lcurl http://localhost:3100/ready >/dev/null 2>&1; then
+              echo "✅ Loki ready after ${i}s"
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then
+            echo "❌ Loki not ready after ${READY_TIMEOUT}s"
+            docker logs --tail 50 loki || true
+            exit 1
+          fi
+
+          CFG=$(lcurl http://localhost:3100/config)
+          echo "$CFG" | grep -E '^\s*(retention_enabled|retention_period):' || true
+          echo "$CFG" | grep -qE '^\s*retention_enabled: true' \
+            || { echo "❌ Loki retention is not enabled"; exit 1; }
+          echo "✅ Loki retention enabled"
+          echo "Loki data volume size: $(sudo du -sh "$(docker volume inspect -f '{{.Mountpoint}}' "$(docker inspect loki -f '{{range .Mounts}}{{if eq .Destination "/loki"}}{{.Name}}{{end}}{{end}}')")" 2>/dev/null | cut -f1 || echo unknown)"
+
+      - name: Ensure Alloy picked up alloy-config.alloy (reload + sanity)
+        shell: bash
+        run: |
+          set -euo pipefail
+          HOST_FILE=/home/blain/apps/devops-qr/monitoring/alloy-config.alloy
+
+          echo "---- host alloy-config.alloy grep ----"
+          grep -F 'url = "http://loki:3100/loki/api/v1/push"' "$HOST_FILE" \
+            || { echo "❌ local Loki write endpoint missing in host file"; exit 1; }
+
+          ALLOY=$(docker ps --format '{{.Names}}' | grep -i alloy | head -n1)
+
+          echo "→ Restart Alloy to pick up new config (hot-reload fails after git replaces file inode)"
+          docker restart "$ALLOY"
+
+          # Poll Alloy's readiness endpoint instead of a fixed sleep (up to 60s).
+          # The Alloy image has no curl/wget, so run curl inside Alloy's
+          # network namespace from a throwaway container.
+          READY_TIMEOUT=60
+          ready=false
+          for i in $(seq 1 "$READY_TIMEOUT"); do
+            if docker run --rm --network "container:$ALLOY" curlimages/curl:8.8.0 -sf http://localhost:12345/-/ready >/dev/null 2>&1; then
+              echo "✅ Alloy ready after ${i}s"
+              ready=true
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != true ]; then
+            echo "❌ Alloy not ready after ${READY_TIMEOUT}s"
+            docker logs --tail 50 "$ALLOY" || true
+            exit 1
+          fi
+
+          echo "---- container alloy-config.alloy grep ----"
+          docker exec "$ALLOY" sh -lc "grep -F 'url = \"http://loki:3100/loki/api/v1/push\"' /etc/alloy/config.alloy || echo '❌ local Loki write endpoint not found inside container'"
+
+          echo "---- alloy logs (checking for errors) ----"
+          docker logs "$ALLOY" --tail 30
+
+      - name: Wait for Grafana health
+        run: |
+          set -e
+          NET=$(docker inspect grafana --format '{{range $k,$v := .NetworkSettings.Networks}}{{println $k}}{{end}}' | head -n1)
+          for i in $(seq 1 20); do
+            if docker run --rm --network "$NET" curlimages/curl:8.8.0 -sf http://grafana:3000/api/health > /dev/null; then
+              echo "Grafana healthy"; exit 0
+            fi
+            sleep 2
+          done
+          echo "Grafana failed health check"
+          docker logs --since=2m grafana || true
+          exit 1
+
+      - name: Ensure Grafana admin password
+        run: docker exec grafana grafana-cli admin reset-admin-password '${{ secrets.GRAFANA_ADMIN_PASSWORD }}' || true
+
+      # ---------- Caddy (reverse proxy in front of Traefik) ----------
+      - name: Reload Caddy config
+        run: |
+          set -e
+          docker exec qr-proxy caddy reload --config /etc/caddy/Caddyfile
+          sleep 2

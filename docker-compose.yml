@@ -1,3 +1,14 @@
+# Log rotation for every container below. Docker's default json-file driver
+# never rotates, so container logs in /var/lib/docker/containers grew forever.
+# Each container keeps at most 3 x 10 MB. Stays json-file (not "local") because
+# Alloy tails these *.log files and ships them to Loki, which keeps the history.
+# Changing this recreates the containers on the next `docker compose up -d`.
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   proxy:
     image: caddy:2
@@ -12,10 +23,11 @@ services:
       - ./cv-site:/srv/cv:ro
       - /etc/caddy/certs:/etc/caddy/certs:ro
     restart: unless-stopped
+    logging: *default-logging
 
   # ---------- Monitoring stack ----------
   prometheus:
-    image: prom/prometheus:latest
+    image: prom/prometheus:v3.17.0
     container_name: prometheus
     command:
       - --config.file=/etc/prometheus/prometheus.yml
@@ -26,13 +38,18 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - ./monitoring/secrets:/etc/prometheus/secrets:ro
+      # Mount the whole folder, not just prometheus.yml. git replaces the file
+      # (new inode) on every update, and a single-file bind mount keeps showing
+      # the old file. A folder mount always shows the current files, so
+      # monitoring.yml can hot-reload with POST /-/reload instead of a restart.
+      # monitoring/secrets (untracked) is inside it, at /etc/prometheus/secrets.
+      - ./monitoring:/etc/prometheus:ro
       - prom-data:/prometheus
     restart: unless-stopped
+    logging: *default-logging
 
   grafana:
-    image: grafana/grafana:latest
+    image: grafana/grafana:13.4.0
     container_name: grafana
     env_file:
       - ./grafana.env
@@ -44,9 +61,10 @@ services:
     depends_on:
       - prometheus
     restart: unless-stopped
+    logging: *default-logging
 
   node-exporter:
-    image: prom/node-exporter:latest
+    image: prom/node-exporter:v1.13.1
     container_name: node-exporter
     pid: host
     command:
@@ -54,14 +72,19 @@ services:
       - --path.procfs=/host/proc
       - --path.sysfs=/host/sys
       - --collector.filesystem.mount-points-exclude=^/(sys|proc|dev|host|etc)($$|/)
+      # Reads extra metrics written by scripts on the Pi, e.g. the under-voltage
+      # flags from pi/crash-logging/rpi-throttled.sh. The host's / is already
+      # mounted at /rootfs, so no extra volume is needed.
+      - --collector.textfile.directory=/rootfs/var/lib/node_exporter/textfile
     volumes:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
       - /:/rootfs:ro
     restart: unless-stopped
+    logging: *default-logging
 
   cadvisor:
-    image: gcr.io/cadvisor/cadvisor:v0.47.2
+    image: gcr.io/cadvisor/cadvisor:v0.55.1
     container_name: cadvisor
     privileged: true
     devices:
@@ -73,19 +96,25 @@ services:
       - /var/lib/docker/:/var/lib/docker:ro
       - /sys/fs/cgroup:/sys/fs/cgroup:ro
     restart: unless-stopped
+    logging: *default-logging
 
   loki:
-    image: grafana/loki:latest
+    image: grafana/loki:3.7.11
     container_name: loki
     restart: unless-stopped
+    logging: *default-logging
     ports:
       - "3100:3100"
     volumes:
+      # Whole folder, not the single file: git replaces the file (new inode) on
+      # every update and a single-file mount would keep the old one.
+      # config.yaml sets 31-day retention; the image's default has none.
+      - ./monitoring/loki:/etc/loki:ro
       - loki-data:/loki
-    command: -config.file=/etc/loki/local-config.yaml
+    command: -config.file=/etc/loki/config.yaml
 
   alloy:
-    image: grafana/alloy:latest
+    image: grafana/alloy:v1.23.0
     container_name: alloy
     user: "0:0"
     command:
@@ -101,6 +130,7 @@ services:
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
       - alloy-data:/var/lib/alloy/data
     restart: unless-stopped
+    logging: *default-logging
 
 volumes:
   prom-data:

@@ -1,0 +1,110 @@
+name: Dependabot rebase queue
+
+# Why this exists:
+# The "Protect Master" ruleset requires build-and-scan to pass AND the branch
+# to be up to date with master. When Dependabot opens several PRs at once,
+# the first one auto-merges, master moves, and the rest become "behind".
+# GitHub auto-merge never updates a branch by itself, and Dependabot only
+# rebases on its own when there's a merge conflict, so those PRs would sit
+# there forever.
+#
+# After every push to master (including each Dependabot merge), this updates
+# the oldest behind PR that has auto-merge on (same as clicking "Update
+# branch"). That PR re-runs build-and-scan, auto-merge merges it, master
+# moves, and this runs again for the next one. One PR at a time, so CI isn't
+# wasted on updates that would be out of date again a few minutes later.
+#
+# It used to comment "@dependabot rebase" instead, but Dependabot silently
+# ignored some of those comments and the queue stalled. The update-branch API
+# happens right away. The hourly run restarts the queue if a step ever fails.
+#
+# Each merge also makes deploy.yml push a "GitOps: pin images" commit about
+# 30s later. That commit is [skip ci], so it doesn't trigger the push event
+# here, but it does put the PR we just updated behind master again. So this
+# also runs when a deploy finishes and when a Build and Test run finishes: if
+# the PR that just passed build-and-scan is behind again, it gets updated
+# once more and then merges.
+
+on:
+  push:
+    branches:
+      - master
+  workflow_run:
+    workflows:
+      - "Build, Push, and Deploy to Pi"
+      - "Build and Test"
+    types:
+      - completed
+  schedule:
+    - cron: '17 * * * *' # hourly safety net
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dependabot-rebase
+  cancel-in-progress: false
+
+jobs:
+  rebase-next:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Update the next behind Dependabot PR in the queue
+        shell: bash
+        env:
+          # Must be a PAT: a push made with GITHUB_TOKEN doesn't trigger
+          # workflows, so build-and-scan would never run on the updated PR.
+          # GH_PAT is Blain's fine-grained token (Contents + Pull requests RW).
+          GH_TOKEN: ${{ secrets.GH_PAT }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+
+          # Runs started from a Dependabot-triggered workflow get no secrets.
+          # Nothing to do then: another trigger will pick the queue up.
+          if [ -z "$GH_TOKEN" ]; then
+            echo "GH_PAT isn't available to this run (Dependabot-triggered). Skipping."
+            exit 0
+          fi
+
+          # Open Dependabot PRs with auto-merge on, oldest first.
+          PRS=$(gh api "repos/$REPO/pulls?state=open&per_page=100&sort=created&direction=asc" \
+            --jq '.[] | select(.user.login == "dependabot[bot]" and .auto_merge != null) | .number')
+          if [ -z "$PRS" ]; then
+            echo "No Dependabot PRs waiting for auto-merge."
+            exit 0
+          fi
+
+          for PR in $PRS; do
+            # mergeable_state is worked out lazily after master moves, so it
+            # can read "unknown" for a few seconds.
+            STATE=unknown
+            for _ in $(seq 1 10); do
+              STATE=$(gh api "repos/$REPO/pulls/$PR" --jq '.mergeable_state')
+              [ "$STATE" != "unknown" ] && break
+              sleep 3
+            done
+            SHA=$(gh api "repos/$REPO/pulls/$PR" --jq '.head.sha')
+            CHECK=$(gh api "repos/$REPO/commits/$SHA/check-runs?check_name=build-and-scan" \
+              --jq '.check_runs[0].status // "none"')
+            echo "PR #$PR: mergeable_state=$STATE build-and-scan=$CHECK"
+
+            # Already updated and still testing: let it finish and merge first.
+            if [ "$CHECK" = "queued" ] || [ "$CHECK" = "in_progress" ]; then
+              echo "PR #$PR is still running build-and-scan. Waiting for it."
+              exit 0
+            fi
+
+            if [ "$STATE" = "behind" ]; then
+              # Merges master into the PR branch, like the "Update branch"
+              # button. The PR is squash-merged, so that merge commit never
+              # reaches master. expected_head_sha avoids racing a Dependabot push.
+              echo "Updating PR #$PR with the latest master"
+              gh api -X PUT "repos/$REPO/pulls/$PR/update-branch" -f expected_head_sha="$SHA"
+              exit 0
+            fi
+            # Anything else (conflicts, failed check, already clean) doesn't
+            # need us: skip it and look at the next PR.
+          done
+          echo "Nothing behind master to update."

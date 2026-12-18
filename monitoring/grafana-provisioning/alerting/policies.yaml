@@ -6,3 +6,10 @@ policies:
     group_wait: 30s
     group_interval: 5m
     repeat_interval: 4h
+    routes:
+      # Slow-moving alerts (failed backup, no deploy in 7 days) would
+      # otherwise ping Discord every 4h for a day or more. Once a day is enough.
+      - receiver: discord
+        object_matchers:
+          - ["notify", "=", "daily"]
+        repeat_interval: 24h
