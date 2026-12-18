@@ -120,6 +120,8 @@ The QR images on GHCR are private, so k3s needs a pull secret. The **Platform** 
 
 The token is a classic personal access token with only the `read:packages` scope. The current one expires around December 2027.
 
+Once `ghcr-creds` is sealed (`k8s/qr-ghcr-creds-sealed.yaml`), Platform no longer rebuilds it from `GHCR_READ_TOKEN`; rotate it by sealing the new token instead, as described in [sealed-secrets.md](sealed-secrets.md#changing-a-sealed-value-later).
+
 ### Rotating the token
 
 1. Create a new classic token with only `read:packages`, and set a reminder before its expiry date.

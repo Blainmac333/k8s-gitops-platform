@@ -1,0 +1,30 @@
+apiVersion: helm.cattle.io/v1
+kind: HelmChart
+metadata:
+  name: sealed-secrets
+  namespace: kube-system
+spec:
+  # Sealed Secrets controller: decrypts SealedSecret objects committed to git
+  # into normal Kubernetes Secrets. See docs/sealed-secrets.md.
+  chart: sealed-secrets
+  repo: https://bitnami-labs.github.io/sealed-secrets
+  # Pinned: any edit to this file re-runs Helm, and an unpinned chart would
+  # upgrade to whatever is newest at that moment.
+  version: 2.22.0  # controller 0.41.2
+  targetNamespace: kube-system
+  valuesContent: |-
+    # kubeseal looks for a controller called "sealed-secrets-controller" in
+    # kube-system by default, so use that name and no extra flags are needed.
+    fullnameOverride: sealed-secrets-controller
+
+    # Keep one sealing key instead of adding a new one every 30 days. Each new
+    # key would need its own off-Pi backup; with one key, one backup is enough.
+    # Rotate on purpose later (docs/sealed-secrets.md) if you want to.
+    keyrenewperiod: "0"
+
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        memory: 128Mi

@@ -1,6 +1,6 @@
 name: Platform (k3s cluster setup on Pi)
 
-# Cluster-level setup that rarely changes: GHCR pull secret, Argo CD and the
+# Cluster-level setup that rarely changes: Sealed Secrets, GHCR pull secret, Argo CD and the
 # qr-app Application, Velero, cert-manager, MetalLB, Traefik, cAdvisor and
 # kube-state-metrics. Split out of deploy.yml so app pushes don't re-apply all
 # of this. Runs when these files change, on demand, and weekly to put back
@@ -49,6 +49,47 @@ jobs:
           kubectl cluster-info || true
           kubectl get nodes -o wide || true
 
+      # -------- Sealed Secrets (docs/sealed-secrets.md) --------
+      # Runs before the secret steps below, so they can check for SealedSecrets.
+      - name: Install Sealed Secrets controller via HelmChart
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubectl apply -f infra/sealed-secrets/helmchart.yaml
+
+          echo "Waiting for the sealed-secrets-controller deployment to appear..."
+          for i in {1..60}; do
+            kubectl -n kube-system get deploy sealed-secrets-controller >/dev/null 2>&1 && break
+            sleep 5
+          done
+          kubectl -n kube-system rollout status deploy/sealed-secrets-controller --timeout=300s
+
+          # Remind (not fail) until the sealing key has been backed up off the Pi.
+          KEYS=$(kubectl -n kube-system get secret -l sealedsecrets.bitnami.com/sealed-secrets-key --no-headers 2>/dev/null | wc -l | xargs)
+          echo "✅ Sealed Secrets controller ready ($KEYS sealing key(s))."
+          echo "::notice::Back up the Sealed Secrets key off the Pi if you haven't yet (docs/sealed-secrets.md, step 1)."
+
+      - name: Install kubeseal CLI on the Pi
+        shell: bash
+        env:
+          KUBESEAL_VERSION: 0.41.2
+          # sha256 of kubeseal-0.41.2-linux-arm64.tar.gz (from the release's checksums file)
+          KUBESEAL_SHA256: 8a73c0b252f6c0e8752a7a749da51f55a6e99dc5603e3bd29ed3c00ff9e82db2
+        run: |
+          set -euo pipefail
+          if kubeseal --version 2>/dev/null | grep -q "$KUBESEAL_VERSION"; then
+            echo "kubeseal $KUBESEAL_VERSION already installed."
+            exit 0
+          fi
+          TMP=$(mktemp -d)
+          trap 'rm -rf "$TMP"' EXIT
+          curl -fsSL -o "$TMP/kubeseal.tgz" \
+            "https://github.com/bitnami-labs/sealed-secrets/releases/download/v${KUBESEAL_VERSION}/kubeseal-${KUBESEAL_VERSION}-linux-arm64.tar.gz"
+          echo "${KUBESEAL_SHA256}  $TMP/kubeseal.tgz" | sha256sum -c -
+          tar -xzf "$TMP/kubeseal.tgz" -C "$TMP" kubeseal
+          sudo install -m 0755 "$TMP/kubeseal" /usr/local/bin/kubeseal
+          kubeseal --version
+
       - name: Ensure GHCR pull secret exists
         shell: bash
         env:
@@ -56,12 +97,23 @@ jobs:
           GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
         run: |
           set -euo pipefail
+          kubectl get ns qr >/dev/null 2>&1 || kubectl create ns qr
+
+          # Once ghcr-creds is sealed (k8s/qr-ghcr-creds-sealed.yaml, synced by
+          # Argo CD), the controller owns the Secret. Don't overwrite it from the
+          # Actions secret, only make sure the service account uses it.
+          if kubectl -n qr get sealedsecret ghcr-creds >/dev/null 2>&1; then
+            echo "ghcr-creds is managed by Sealed Secrets; not recreating it."
+            kubectl -n qr patch serviceaccount default \
+              --type merge \
+              -p '{"imagePullSecrets":[{"name":"ghcr-creds"}]}' >/dev/null || true
+            exit 0
+          fi
+
           if [ -z "${GHCR_READ_TOKEN:-}" ]; then
             echo "GHCR_READ_TOKEN not set; skipping pull-secret setup."
             exit 0
           fi
-
-          kubectl get ns qr >/dev/null 2>&1 || kubectl create ns qr
 
           kubectl -n qr create secret docker-registry ghcr-creds \
             --docker-server=ghcr.io \
