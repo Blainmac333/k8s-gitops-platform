@@ -1,0 +1,17 @@
+# GHCR image pull secret for namespace qr, encrypted with this cluster's
+# Sealed Secrets key. Safe to commit: only the controller can decrypt it.
+# How to re-seal or change it: docs/sealed-secrets.md
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: ghcr-creds
+  namespace: qr
+spec:
+  encryptedData:
+    .dockerconfigjson: AgBNC85wSNZgQ4Q/jpPa9t9AvjZ+ciMEQHoeEAITBecMXUlakzwd6IXsCeh1eWEmdvczUuptPFz4tcawVD0WomjcsJsDMeRnO27RceYx+rLGEdsieJArbnmwEbTUcuCh1N0eJizk3LUPwbTgmpWPZBIwrbx6vJNrSZwxbJWV8kXvpL003e72nqu9u96i7BJrfdsApzOjqPOhuyx1Uvtu3bYQRQeDCAkxnLFtNaTors9YNkRwCvuQwgkP9ADAUDMEEFozZydctdPmhFQqWgypYxSQaNPzE1zBvhz+HHKxCLSSC0M8l1Xf8lz8qw0+xYNbjXsXVSRmsR89wi5lK1zXW1YwKXG+U/f+YbhuAqU4iEQP1aPGW8enOH/CwTQwHiklA5RyUqbwMwM+pQtyUBJlM03Ak3S6YRO0M5EpAXKH2q1SpL12Tnu7Jvh3qjmHJGsKvh40eAmr1InnZdDDO5Hf59v2cKc1wwuF+X0x+QSD9OpUJA0lDekmu8LM2SwXDzwawWkWuavESwntYxGPA24aQ7CEJ7sUCmxrkZ9TaU47ZpYv/cSOPGtPSoTMV2eFOtEOliVCtLFI0x+f0gMWuj+lTLfsjLjMl784i0xZR3iMrNyPh8jcPqATY3jKOapAE2+YgKfsGpkVweDbsEZ0CrlGrAhEhzOqoWetppjHU5DK7FjB/dDYZGQGW9/WRTzlEKGkE5IeanSfKhVgPOsC06bYcXHFyeFM6+95v+S/KS/+PvteFIBgulOKIAGvmC8VyzlAZi0oM5To9NzI2hLe3n8UHy+QEbXa44MTk15fePmb7i5yL0npGrqhQzJ+szkGmKGiPSadZiwS+ocwXESu/xhwi1maNz5/CGausHyAkBi+JHs26fmqmBOSQlhDLs1MxD0/0751kflUhMT1a4+isHhL83IZFu8zaBZDYDspX/vqxbpm6M8lCGarupqKRwZ7csPSTrzUp2U17TEHCGNSyzeDifGLVkda
+  template:
+    metadata:
+      name: ghcr-creds
+      namespace: qr
+    type: kubernetes.io/dockerconfigjson
