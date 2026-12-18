@@ -7,6 +7,9 @@ metadata:
 spec:
   repo: https://prometheus-community.github.io/helm-charts
   chart: kube-state-metrics
+  # Pinned to what is installed (2026-12-18). Unpinned charts upgrade to the
+  # newest version whenever this file changes (see the Velero fix, #429).
+  version: 9.2.0
   targetNamespace: kube-system
   valuesContent: |-
     selfMonitor:
