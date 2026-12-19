@@ -404,6 +404,20 @@ jobs:
           kubectl apply -f infra/traefik/helmchartconfig.yaml
           kubectl apply -f infra/cert-manager/clusterissuer-letsencrypt.yaml
 
+      # Read-only account for AI debugging (CLAUDE.md, "Live cluster").
+      # Make the kubeconfig on the Pi with scripts/make-readonly-kubeconfig.sh.
+      - name: Apply AI read-only RBAC
+        run: |
+          set -e
+          kubectl apply -f infra/ai-readonly/rbac.yaml
+          SA=system:serviceaccount:ai-readonly:ai-readonly
+          echo "read secrets (expect no): $(kubectl auth can-i get secrets -n qr --as "$SA" || true)"
+          echo "list pods (expect yes):   $(kubectl auth can-i list pods -A --as "$SA")"
+          if [ "$(kubectl auth can-i get secrets -n qr --as "$SA" || true)" = "yes" ]; then
+            echo "::error::ai-readonly can read Secrets. Fix infra/ai-readonly/rbac.yaml."
+            exit 1
+          fi
+
       - name: Wait for MetalLB to be Ready
         run: |
           set -e

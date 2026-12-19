@@ -1,0 +1,92 @@
+# Read-only access for AI assistants (Claude Code) to debug the live cluster.
+# See CLAUDE.md ("Live cluster") and scripts/make-readonly-kubeconfig.sh.
+#
+# What it can do: get/list/watch pods, logs, events, deployments, Argo CD
+# Applications, HelmCharts, Velero backups and the other objects below.
+# What it can't do: change anything, exec/port-forward into pods, or read
+# Secrets. Kubernetes enforces this, so it holds even if a prompt rule fails.
+#
+# Namespaced read comes from the built-in "view" ClusterRole, which already
+# leaves out Secrets, pods/exec and pods/portforward. The extra ClusterRole
+# adds cluster-scoped objects (nodes, PVs, ...) and the CRDs this repo uses,
+# all read-only. Never add "secrets", "*" resources or write verbs here.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: ai-readonly
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: ai-readonly
+  namespace: ai-readonly
+---
+# Long-lived token for the kubeconfig. The token controller fills it in; the
+# value is never in git. Rotate by deleting this Secret and re-running
+# platform.yml, then scripts/make-readonly-kubeconfig.sh.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ai-readonly-token
+  namespace: ai-readonly
+  annotations:
+    kubernetes.io/service-account.name: ai-readonly
+type: kubernetes.io/service-account-token
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: ai-readonly-extra
+rules:
+  - apiGroups: [""]
+    resources: [nodes, namespaces, persistentvolumes]
+    verbs: [get, list, watch]
+  - apiGroups: [storage.k8s.io]
+    resources: [storageclasses]
+    verbs: [get, list, watch]
+  - apiGroups: [apiextensions.k8s.io]
+    resources: [customresourcedefinitions]
+    verbs: [get, list, watch]
+  - apiGroups: [metrics.k8s.io]
+    resources: [nodes, pods]
+    verbs: [get, list]
+  # CRDs used in this repo. SealedSecrets are encrypted, so reading them is safe.
+  - apiGroups:
+      - argoproj.io
+      - helm.cattle.io
+      - velero.io
+      - cert-manager.io
+      - acme.cert-manager.io
+      - metallb.io
+      - traefik.io
+      - traefik.containo.us
+      - monitoring.coreos.com
+      - bitnami.com
+    resources: ["*"]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ai-readonly-view
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: view
+subjects:
+  - kind: ServiceAccount
+    name: ai-readonly
+    namespace: ai-readonly
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: ai-readonly-extra
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: ai-readonly-extra
+subjects:
+  - kind: ServiceAccount
+    name: ai-readonly
+    namespace: ai-readonly
