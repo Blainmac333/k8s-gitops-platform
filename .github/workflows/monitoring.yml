@@ -26,17 +26,36 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Sync repo files on Pi
+      # Keeps ~/apps/devops-qr on master of this repo. Repairs drift: an old
+      # remote URL (the repo was renamed from Devops-Project), a different local
+      # branch, or local edits. Fails loudly instead of running stale files.
+      # Untracked/ignored files (grafana.env, monitoring/secrets/) are kept.
+      - name: Sync repo on Pi
+        shell: bash
+        env:
+          REPO_URL: https://github.com/${{ github.repository }}.git
         run: |
-          set -e
+          set -euo pipefail
           cd ~/apps/devops-qr
-          if [ -d .git ]; then
-            git config --global --add safe.directory "$(pwd)" || true
-            git fetch --all
-            git reset --hard origin/master
-          else
-            echo "WARNING: ~/apps/devops-qr is not a git repo. Skipping sync."
+          if [ ! -d .git ]; then
+            echo "::error::~/apps/devops-qr is not a git repo. See docs/runbook.md (Pi repo folder)."
+            exit 1
           fi
+          git config --global --get-all safe.directory | grep -qxF "$PWD" \
+            || git config --global --add safe.directory "$PWD"
+          current_url="$(git remote get-url origin 2>/dev/null || echo none)"
+          if [ "$current_url" != "$REPO_URL" ]; then
+            echo "::warning::origin was $current_url; setting it to $REPO_URL"
+            git remote set-url origin "$REPO_URL" 2>/dev/null || git remote add origin "$REPO_URL"
+          fi
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "::warning::Discarding local edits to tracked files on the Pi:"
+            git status --short --untracked-files=no
+          fi
+          git fetch --prune origin master
+          git checkout -f -B master origin/master
+          git branch --set-upstream-to=origin/master master >/dev/null
+          echo "Pi checkout: $(git branch --show-current) @ $(git rev-parse --short HEAD) from $(git remote get-url origin)"
 
       # Outside alerting: a systemd timer reports the Pi heartbeat, the site and
       # the runner to Healthchecks.io every 5 min.

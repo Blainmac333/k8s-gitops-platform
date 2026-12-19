@@ -400,3 +400,27 @@ The Pi runner is offline. See [`pi-runner` is down](#pi-runner-is-down).
 - A PR with a failing `build-and-scan` (for example a new CRITICAL CVE) stays open: the queue skips it until it's fixed.
 - Run the queue by hand with **Run workflow** if it seems stuck; it also runs hourly.
 - Never put the skip-CI marker (`skip ci` in square brackets) in a commit or squash message: it also skips the required `build-and-scan` check, so the PR can never merge.
+
+## Pi repo folder (~/apps/devops-qr)
+
+The Monitoring and Velero workflows run files from `~/apps/devops-qr` on the Pi
+(the docker-compose monitoring stack, `pi/`, `scripts/`). Their first step,
+**Sync repo on Pi**, keeps it on `master` of this repo: it resets `origin` to
+`https://github.com/Blainmac333/k8s-gitops-platform.git` if it points anywhere
+else (for example the old `Devops-Project` name), discards local edits to
+tracked files (listed as a warning in the log), and checks out `master` at
+`origin/master`. Untracked and ignored files such as `grafana.env` and
+`monitoring/secrets/` are kept.
+
+If the step fails with "not a git repo", re-clone by hand:
+
+```bash
+cd ~/apps
+mv devops-qr devops-qr.broken-$(date +%F)
+git clone https://github.com/Blainmac333/k8s-gitops-platform.git devops-qr
+cp devops-qr.broken-*/grafana.env devops-qr/ 2>/dev/null || true
+cp -r devops-qr.broken-*/monitoring/secrets devops-qr/monitoring/ 2>/dev/null || true
+```
+
+Then re-run the Monitoring workflow. Don't edit files in this folder on the Pi:
+change them in git, or the next sync throws the edit away.
