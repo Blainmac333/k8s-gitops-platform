@@ -424,3 +424,25 @@ cp -r devops-qr.broken-*/monitoring/secrets devops-qr/monitoring/ 2>/dev/null ||
 
 Then re-run the Monitoring workflow. Don't edit files in this folder on the Pi:
 change them in git, or the next sync throws the edit away.
+
+---
+
+## Read-only cluster access for AI debugging
+
+`infra/ai-readonly/rbac.yaml` (applied by `platform.yml`) creates a ServiceAccount that can read pods,
+logs, events and the CRDs this repo uses, but can't change anything, exec into pods, or read Secrets.
+
+Make the kubeconfig once, on the Pi, after the Platform workflow has run:
+
+```bash
+cd ~/apps/devops-qr && git pull
+scripts/make-readonly-kubeconfig.sh            # writes ~/.kube/ai-readonly.yaml
+# from a laptop on the LAN instead: scripts/make-readonly-kubeconfig.sh <pi-lan-ip>
+```
+
+The script ends with `kubectl auth can-i` checks: pods and logs should say `yes`, secrets/delete/exec/patch `no`.
+Start Claude Code with `KUBECONFIG=~/.kube/ai-readonly.yaml` when you want it to look at the cluster.
+
+To rotate the token: `kubectl -n ai-readonly delete secret ai-readonly-token`, re-run the Platform
+workflow, then run the script again. To remove access completely: delete the `ai-readonly` namespace and
+the two `ai-readonly-*` ClusterRoleBindings.

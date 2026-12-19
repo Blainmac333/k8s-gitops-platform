@@ -1,5 +1,12 @@
 name: Dependabot auto-merge
 
+# Policy (Blain, 2026-12-19):
+# - Patch and minor updates merge by themselves once the required checks
+#   (build-and-scan, yamllint, kubeconform) pass. Auto-merge never skips them.
+# - Major updates wait for Blain. Merging to master deploys straight to the
+#   Pi, and majors are what break things (e.g. the Velero chart jump).
+# - If Dependabot can't tell the update type, treat it as major.
+
 on: pull_request
 
 permissions:
@@ -17,7 +24,22 @@ jobs:
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Decide merge policy
+        id: policy
+        env:
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+        run: |
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch|version-update:semver-minor)
+              echo "auto=true" >> "$GITHUB_OUTPUT"
+              echo "$UPDATE_TYPE: will auto-merge after required checks pass." ;;
+            *)
+              echo "auto=false" >> "$GITHUB_OUTPUT"
+              echo "${UPDATE_TYPE:-unknown}: needs a manual review and merge." ;;
+          esac
+
       - name: Approve PR
+        if: steps.policy.outputs.auto == 'true'
         run: gh pr review --approve "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
@@ -30,7 +52,19 @@ jobs:
       # Secrets and variables > Dependabot); Actions secrets are not visible to
       # Dependabot-triggered runs.
       - name: Enable auto-merge
+        if: steps.policy.outputs.auto == 'true'
         run: gh pr merge --auto --squash "$PR_URL"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           GH_TOKEN: ${{ secrets.GH_PAT }}
+
+      - name: Flag major update for manual review
+        if: steps.policy.outputs.auto != 'true' && github.event.action == 'opened'
+        run: |
+          MSG="This is a **${UPDATE_TYPE:-unknown}** update, so it won't auto-merge."
+          MSG="$MSG Read the changelog, check CI, and merge by hand when ready. Merging deploys to the Pi."
+          gh pr comment "$PR_URL" --body "$MSG"
+        env:
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
