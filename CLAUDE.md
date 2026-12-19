@@ -53,7 +53,9 @@ Required checks on `master`: `build-and-scan`, `yamllint`, `kubeconform`. Branch
 - Kubernetes manifests: `kubeconform -strict -summary` over `k8s/ infra/` and the k8s files in
   `monitoring/` (exact command in `.github/workflows/lint.yml`).
 - Helm values: `helm template` the chart at the pinned version with the `valuesContent`.
-- Bigger changes: test in a local `kind` cluster, or run Grafana/Loki in docker, not on the Pi.
+- Bigger changes: test in a throwaway local cluster, not on the Pi. In cloud sessions `kind` fails (kubelet
+  won't start), but k3s in docker works: `docker run -d --privileged -p 6443:6443 rancher/k3s:<ver> server`.
+  Grafana/Loki can run in docker too.
 - Say in the PR what you tested and what only the real Pi can prove.
 
 ## Gotchas that have bitten this repo
