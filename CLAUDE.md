@@ -12,7 +12,7 @@ The owner is Blain. This is a learning/portfolio DevOps project, so explain the 
   `ai-readonly` RBAC) on the self-hosted Pi runner. `monitoring.yml` runs the Grafana/Prometheus/Loki/Alloy
   docker-compose stack on the Pi (not in k8s yet).
 - Velero backs up to Backblaze B2. Terraform manages Cloudflare DNS.
-- Ignore `Kubernetes/` (legacy, Docker Hub images). `docs/runbook.md` covers every alert.
+- `docs/runbook.md` covers every alert.
 
 ## The one rule: merging to master deploys
 
