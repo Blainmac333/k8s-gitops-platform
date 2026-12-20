@@ -1,6 +1,6 @@
 # Credential Management
 
-This document covers how admin credentials are managed for Grafana and Argo CD, how the GHCR image pull token is rotated, which secrets the pipeline uses for alerts and GitHub automation, and how to reset them if needed.
+This document covers how admin credentials are managed for Grafana and Argo CD, how the GHCR image pull token is rotated, which Actions secrets the repo should have, which secrets the pipeline uses for alerts and GitHub automation, and how to reset them if needed.
 
 ---
 
@@ -81,32 +81,20 @@ Log in with username `admin`. The Argo CD server deployment is named `argo-cd-ar
 
 ### How it works
 
-The QR images on GHCR are private, so k3s needs a pull secret. The **Platform** workflow's "Ensure GHCR pull secret exists" step rebuilds the `ghcr-creds` docker-registry secret in namespace `qr` from the `GHCR_READ_TOKEN` Actions secret, and attaches it to the `default` service account. Platform runs when `infra/**` changes, every Sunday at 04:00 UTC, and on demand.
+The QR images on GHCR are private, so k3s needs a pull secret. `ghcr-creds` (a docker-registry secret in namespace `qr`) is stored in git as a **SealedSecret** (`k8s/qr-ghcr-creds-sealed.yaml`). Argo CD syncs it and the Sealed Secrets controller turns it into the real Secret. The **Platform** workflow only attaches it to the `default` service account. There is no Actions secret for it any more (`GHCR_READ_TOKEN` was deleted in Dec 2026).
 
-The token is a classic personal access token with only the `read:packages` scope. The current one expires around December 2027.
-
-Once `ghcr-creds` is sealed (`k8s/qr-ghcr-creds-sealed.yaml`), Platform no longer rebuilds it from `GHCR_READ_TOKEN`; rotate it by sealing the new token instead, as described in [sealed-secrets.md](sealed-secrets.md#changing-a-sealed-value-later).
+The token is a classic personal access token (`k3s-ghcr-read-2027`) with only the `read:packages` scope. It expires around **17 December 2027**. Classic tokens are used because fine-grained tokens can't read GHCR packages.
 
 ### Rotating the token
 
 1. Create a new classic token with only `read:packages`, and set a reminder before its expiry date.
-2. Update the `GHCR_READ_TOKEN` Actions secret. If you skip this, the next Platform run (at the latest on Sunday) puts the old token back.
-3. Update the live secret on the Pi so you don't have to wait for a deploy:
-   ```bash
-   read -rsp "GHCR token: " GHCR_TOKEN; echo
-   kubectl -n qr create secret docker-registry ghcr-creds \
-     --docker-server=ghcr.io \
-     --docker-username=Blainmac333 \
-     --docker-password="$GHCR_TOKEN" \
-     --dry-run=client -o yaml | kubectl apply -f -
-   unset GHCR_TOKEN
-   ```
-4. Check that a fresh pull works, for example by restarting a deployment and confirming the pod doesn't hit `ImagePullBackOff`:
+2. On the Pi, seal it as described in [sealed-secrets.md](sealed-secrets.md#changing-a-sealed-value-later) and open a PR that replaces `k8s/qr-ghcr-creds-sealed.yaml`.
+3. After the merge, check that a fresh pull works (the pod must not hit `ImagePullBackOff`):
    ```bash
    kubectl -n qr rollout restart deployment/qr-backend
    kubectl -n qr rollout status deployment/qr-backend
    ```
-5. Delete the old token in GitHub settings.
+4. Delete the old token in GitHub settings.
 
 ---
 
@@ -140,6 +128,23 @@ The Healthchecks.io project ping key. `monitoring.yml` writes it to `/etc/defaul
 | Grafana  | `GRAFANA_ADMIN_PASSWORD` Actions secret → `grafana.env` on Pi | Actions secret, run Monitoring | No |
 | Discord webhook | `DISCORD_WEBHOOK_URL` Actions secret → `grafana.env` on Pi | Actions secret, run Monitoring | No |
 | Argo CD  | SealedSecret `infra/argocd/argocd-secret-sealed.yaml` | Seal a new one on the Pi, PR | No (encrypted) |
-| GHCR pull | `GHCR_READ_TOKEN` Actions secret → `qr/ghcr-creds` | Actions secret + live secret | No |
+| GHCR pull | SealedSecret `k8s/qr-ghcr-creds-sealed.yaml` → `qr/ghcr-creds` | Seal a new one on the Pi, PR | No (encrypted) |
 | GitHub automation | `GH_PAT` (Actions **and** Dependabot secret) | Both secret stores | No |
 | Healthchecks.io | `HEALTHCHECKS_PING_KEY` Actions secret → `/etc/default/hc-heartbeat` | Actions secret, run Monitoring | No |
+
+---
+
+## Which Actions secrets should exist
+
+Workflows reference exactly these secrets. Anything else in **Settings → Secrets and variables → Actions** (or **→ Dependabot**) is a leftover and can be deleted. `GITHUB_TOKEN` is made by GitHub for each run and isn't stored.
+
+| Secret | Store | Used by |
+|---|---|---|
+| `GH_PAT` | Actions **and** Dependabot | deploy, dependabot-auto-merge, dependabot-rebase, external-checks |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Actions | claude, claude-code-review |
+| `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ZONE_ID` | Actions | terraform |
+| `B2_ACCESS_KEY_ID`, `B2_SECRET_ACCESS_KEY` | Actions | terraform (state bucket) |
+| `GRAFANA_ADMIN_PASSWORD`, `DISCORD_WEBHOOK_URL` | Actions | monitoring |
+| `HEALTHCHECKS_PING_KEY` | Actions | monitoring, external-checks |
+
+To check: `grep -rhoE 'secrets\.[A-Za-z0-9_]+' .github/ | sort -u`.

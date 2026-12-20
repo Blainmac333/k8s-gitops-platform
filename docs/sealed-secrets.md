@@ -61,7 +61,7 @@ kubectl -n qr rollout restart deployment/qr-backend
 kubectl -n qr rollout status deployment/qr-backend  # no ImagePullBackOff
 ```
 
-From then on the Platform workflow sees the `SealedSecret` and stops rebuilding `ghcr-creds` from the `GHCR_READ_TOKEN` Actions secret. Once you have seen it work, you can delete that Actions secret.
+From then on the Platform workflow stopped rebuilding `ghcr-creds` from the `GHCR_READ_TOKEN` Actions secret. Once you have seen it work, you can delete that Actions secret. (Done in Dec 2026: the Actions secret is gone and Platform no longer has the fallback.)
 
 ## Changing a sealed value later
 
