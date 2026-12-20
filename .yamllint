@@ -3,7 +3,6 @@
 extends: default
 
 ignore: |
-  Kubernetes/
   **/node_modules/
   front-end-nextjs/.next/
 
