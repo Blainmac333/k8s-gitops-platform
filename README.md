@@ -49,33 +49,23 @@ All services run under the **\*.blainweb.com** domain, routed through a **Cloudf
 
 ## 🔐 Secrets Management
 
-All sensitive credentials are stored securely in **GitHub Actions Secrets**.
+CI credentials are stored in **GitHub Actions Secrets**. Cluster secrets (GHCR pull secret, Velero's B2 key, Argo CD admin password) are **Sealed Secrets**: encrypted in git, decrypted only inside the cluster (see [docs/sealed-secrets.md](docs/sealed-secrets.md)).
 
 | Secret | Description |
 |---------|-------------|
-| `B2_KEY_ID` | Backblaze B2 Key ID (app storage) |
-| `B2_APP_KEY` | Backblaze B2 Application Key (app storage) |
 | `B2_ACCESS_KEY_ID` | Backblaze B2 Key ID (Terraform state bucket) |
 | `B2_SECRET_ACCESS_KEY` | Backblaze B2 Secret (Terraform state bucket) |
-| `S3_BUCKET_NAME` | S3-compatible bucket name |
-| `API_KEY` | Internal API key for FastAPI |
-| `KUBE_CONFIG` | Encoded kubeconfig for Raspberry Pi cluster access |
 | `CLOUDFLARE_API_TOKEN` | Cloudflare API token with DNS edit permissions |
 | `CLOUDFLARE_ZONE_ID` | Cloudflare Zone ID for blainweb.com |
-| `GHCR_READ_TOKEN` | Read-only GHCR token (`read:packages`) used as the k3s image pull secret for private container images. `platform.yml` rebuilds the `ghcr-creds` secret in namespace `qr` from this value (on infra changes and weekly), so when the token is rotated this Actions secret must be updated too, or the next Platform run puts the old token back. Current token expires around Dec 2027 |
-| `GH_PAT` | GitHub Personal Access Token (Contents + Pull requests: read/write) used by the GitOps commit-back step to push updated image tags to `master`. Also stored as a **Dependabot secret** so the auto-merge workflow merges as you, which is what triggers `deploy.yml`. Also has **Administration: read** so the manual `external-checks.yml` can see whether the Pi runner is online |
+| `GH_PAT` | Fine-grained GitHub token for this repo (Contents + Pull requests + Workflows: read/write, Administration: read). Pushes the image-pin commit to `master`, and is also a **Dependabot secret** so auto-merges trigger `deploy.yml`. Expires 2027-12-17. Details in [docs/credentials.md](docs/credentials.md#gh_pat) |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Lets the `@claude` and Claude code-review workflows run |
 | `HEALTHCHECKS_PING_KEY` | Healthchecks.io project ping key. `monitoring.yml` writes it to `/etc/default/hc-heartbeat` (root only) on the Pi for the heartbeat timer, and the manual `external-checks.yml` uses it too |
 | `GRAFANA_ADMIN_PASSWORD` | Admin password for the local Grafana instance |
 | `DISCORD_WEBHOOK_URL` | Discord webhook URL for Grafana alert notifications. `monitoring.yml` writes it into the untracked `grafana.env` on the Pi, and `contactpoints.yaml` reads it as `$DISCORD_WEBHOOK_URL` |
-| `PI_SSH_KEY` | Private SSH key for GitHub Actions → Raspberry Pi connections |
-| `PI_SSH_HOST` | Hostname/IP of the Raspberry Pi |
-| `PI_SSH_USER` | SSH username for Pi connections |
 
 Secrets are injected during CI/CD to:  
-- Authenticate with **Backblaze B2**.  
-- Deploy applications to the Pi's Kubernetes cluster.  
+- Authenticate with **Backblaze B2** (Terraform state).  
 - Manage DNS records via **Terraform + Cloudflare**.  
-- Pull private images from GHCR into k3s.  
 - Configure runtime environment variables securely (never exposed in code).
 
 ---
