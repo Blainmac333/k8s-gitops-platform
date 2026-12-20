@@ -1,10 +1,10 @@
 name: Platform (k3s cluster setup on Pi)
 
-# Cluster-level setup that rarely changes: Sealed Secrets, GHCR pull secret, Argo CD and the
+# Cluster-level setup that rarely changes: Sealed Secrets, GHCR pull secret link, Argo CD and the
 # qr-app Application, Velero, cert-manager, MetalLB, Traefik, cAdvisor and
 # kube-state-metrics. Split out of deploy.yml so app pushes don't re-apply all
 # of this. Runs when these files change, on demand, and weekly to put back
-# anything that drifted (and refresh secrets from Actions secrets).
+# anything that drifted.
 on:
   push:
     branches:
@@ -90,43 +90,23 @@ jobs:
           sudo install -m 0755 "$TMP/kubeseal" /usr/local/bin/kubeseal
           kubeseal --version
 
-      - name: Ensure GHCR pull secret exists
+      - name: Attach GHCR pull secret to the qr service account
         shell: bash
-        env:
-          GHCR_USER: ${{ github.repository_owner }}
-          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
         run: |
           set -euo pipefail
           kubectl get ns qr >/dev/null 2>&1 || kubectl create ns qr
 
-          # Once ghcr-creds is sealed (k8s/qr-ghcr-creds-sealed.yaml, synced by
-          # Argo CD), the controller owns the Secret. Don't overwrite it from the
-          # Actions secret, only make sure the service account uses it.
-          if kubectl -n qr get sealedsecret ghcr-creds >/dev/null 2>&1; then
-            echo "ghcr-creds is managed by Sealed Secrets; not recreating it."
-            kubectl -n qr patch serviceaccount default \
-              --type merge \
-              -p '{"imagePullSecrets":[{"name":"ghcr-creds"}]}' >/dev/null || true
-            exit 0
+          # ghcr-creds is a SealedSecret (k8s/qr-ghcr-creds-sealed.yaml) that
+          # Argo CD syncs and the Sealed Secrets controller decrypts. This step
+          # only makes sure the default service account uses it. To rotate the
+          # token, seal a new one (docs/credentials.md), don't use an Actions secret.
+          if ! kubectl -n qr get sealedsecret ghcr-creds >/dev/null 2>&1; then
+            echo "::warning::SealedSecret qr/ghcr-creds not found yet (Argo CD syncs it from k8s/). Image pulls fail until it exists."
           fi
-
-          if [ -z "${GHCR_READ_TOKEN:-}" ]; then
-            echo "GHCR_READ_TOKEN not set; skipping pull-secret setup."
-            exit 0
-          fi
-
-          kubectl -n qr create secret docker-registry ghcr-creds \
-            --docker-server=ghcr.io \
-            --docker-username="${GHCR_USER}" \
-            --docker-password="${GHCR_READ_TOKEN}" \
-            --docker-email=none@example.com \
-            --dry-run=client -o yaml | kubectl apply -f -
-
           kubectl -n qr patch serviceaccount default \
             --type merge \
             -p '{"imagePullSecrets":[{"name":"ghcr-creds"}]}' >/dev/null || true
-
-          echo "✅ Ensured ghcr-creds in namespace 'qr'"
+          echo "default service account in 'qr' uses ghcr-creds"
 
       # --- Argo CD: install via HelmChart and expose via Traefik ---
       - name: Apply Argo CD namespace + HelmChart
